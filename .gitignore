@@ -1,0 +1,42 @@
+# 打包与运行时产出的东西
+node_modules/
+*.tgz
+*.tar.gz
+
+# 本地临时与调试
+_tmp/
+*.log
+*.bak-*
+client.js.bak-*
+tools/_*.mjs
+
+# 系统杂项
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 插件运行时数据（不该进仓库）
+plugins-data/
+data/
+avatars/
+backups/
+search-index/
+dispatch-jobs.json
+daily.json
+persona.json
+state.json
+channels.json
+duty.json
+duty-state.json
+# 上架辅助文件（可以传，也可以不传）
+awesome-plugin-entry.yml
+push-to-github.sh
+
+# 本地备份与调试残留
+client.js.bak-*
+tools/_*.mjs
