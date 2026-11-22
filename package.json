@@ -1,0 +1,63 @@
+{
+  "name": "wilbot",
+  "version": "0.1.2",
+  "description": "wilbot —— DSH 左侧栏一级入口的聊天与对外接入面板：聊天分区（类 QQ 会话界面）+ 对外分区（QQ / B站等外部通道）",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "lib",
+    "README.md",
+    "LICENSE",
+    "icon.png",
+    "PUBLISH.md"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "wilbot",
+    "chat",
+    "qq",
+    "bilibili"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.2.1-rc.1 <0.3.0-0 || >=0.2.2-rc.1 <0.3.0-0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eat-ice-gpu/wilbot.git"
+  },
+  "homepage": "https://github.com/eat-ice-gpu/wilbot#readme",
+  "bugs": {
+    "url": "https://github.com/eat-ice-gpu/wilbot/issues"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  }
+}

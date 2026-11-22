@@ -1,0 +1,42 @@
+# wilbot 自带的挂载声明
+#
+# profile 的 package.json 里 dsh.profile.bundles 列出本包名即整层生效。
+# 注意：这里的 disable 会让整层静默不生效（左栏图标不出现、命令不存在），
+# 千万不要加「disabled: true」——0.2.x 期间有插件踩过，用户以为装坏了。
+- insert:
+    - id: wilbot
+      name: wilbot
+      config:
+        # 对外分区的数据根目录；留空则用 $DSH_HOME/plugins-data/wilbot
+        dataDir: ''
+        # 面板接口前缀（客户端 fetch 打这个）
+        apiPrefix: /wilbot/api
+        # wilbot 自己的工作目录：话题会话的 cwd 落在这里。
+        # 它故意不是任何已注册工作区，这样原生侧栏不会多出一项（用户要「侧栏干净」）。
+        #
+        # 2026-11-21 起默认留空：留空时 resolveHome() 依次退回
+        # `<workspace 的上级>/wilbot` → `~/wilbot`，所以同一个包在任何机器上
+        # 都能直接装起来。想自定义再填绝对路径。
+        # 记忆不受影响：装机脚本会把 `<homeDir>\.dsh-meow` 做成指向原记忆库的
+        # 目录联接，仍然是同一份记忆。
+        homeDir: ''
+        # SnowLuma（QQ 的 OneBot 实现）装在哪。它会在这下面生成
+        # config\onebot_<QQ号>.json，里面带 HTTP / WS 两个端点各自的 token，
+        # 本插件每次启动都重新读一遍，不硬编码 token。
+        # 留空 = 用 `~/snowluma`（SnowLuma 官方安装器的默认位置）。
+        # 没装 SnowLuma 的人留着空就行，QQ 通道会因为找不到配置而自己报「没连上」，
+        # 不影响其它功能。
+        snowlumaHome: ''
+        # 允许私聊的 QQ 号。留空 = 谁都不回（安全默认），
+        # 填上自己的号 = 只有这个号能跟我说话。
+        # 2026-11-21 起默认空：号是私人信息，不能塞进分发包。
+        allowPrivate: []
+        # 三层架构（2026-11-17）：把 wilbot 会话手上「会动手」的工具收走，
+        # 只留读文件 + dispatch 派活。工具还在时模型看见就会想用，
+        # 于是每条回复后面挂一串 ⚙、还慢 —— 用户要的是「她只说话，活派下去」。
+        # 出事时把这里改成 false 就整体退回旧行为（不用改代码）。
+        thinTools: true
+        # 记忆纪律（2026-11-21）：在近况里附一段「什么时候该自己记、什么时候该改旧的、
+        # 别记流水账」。关掉就退回「用户不说她就不记」的老样子。
+        # 关的理由只有一个：嫌每轮多花约 200 字上下文。
+        memoryHabits: true

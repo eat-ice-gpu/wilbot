@@ -1,0 +1,26 @@
+# awesome-dsh-plugin 条目模板
+# 用法：复制成 data/plugins/eat-ice-gpu__wilbot.yml 提交 PR
+#       然后向 https://github.com/awesome-dsh-plugin/awesome-dsh-plugin 提 PR。
+#
+# ⚠️ 提交前必须满足（CI 逐条检查，来自 contributing.md）：
+#   1. 仓库里 package.json 声明了 dsh.bundle（只写 dsh.client 会被拒）—— 本仓库已有
+#   2. 仓库是真实可用的代码，不是占位 —— 已有
+#   3. 仓库创建满 1 天（CI 自动查年龄）
+#   4. 仓库打了 dsh-plugin topic
+#   5. 描述必须和代码对得上（评审会逐条核）
+#
+# ⚠️ 装了 tarball 那条就能「不装 git 也能从市场装上」：
+#   先在 GitHub 上发一个 Release，把 pnpm pack 出来的 wilbot-<版本>.tgz 传成附件，
+#   附件名固定 wilbot.tgz 就不用改版本号（见 PUBLISH.md 第 2 步）
+#   注意 latest/download/ 会原样取文件名——文件名带版本号时，请用钉住 tag 的形式（见 PUBLISH.md）。
+#
+# ⚠️ icon 必须是 GitHub 托管的位图（png/jpg/webp），SVG 会被拒；约 96px 显示，方形最清楚。
+
+url: https://github.com/eat-ice-gpu/wilbot
+name: eat-ice-gpu/wilbot
+category: ui
+description:
+  en: Chat panel as a sidebar entry. A conversation view over a pinned DSH session, plus an outbound panel that relays QQ messages through a local OneBot implementation and drafts Bilibili comments for manual approval.
+  zh: 侧栏一级入口的聊天面板。在固定的 DSH 会话上提供一套会话界面，另有对外分区：通过本地 OneBot 转发 QQ 消息，并为 B 站视频起草评论草稿、由你手动确认后才发。
+icon: https://raw.githubusercontent.com/eat-ice-gpu/wilbot/main/icon.png
+tarball: https://github.com/eat-ice-gpu/wilbot/releases/latest/download/wilbot.tgz
