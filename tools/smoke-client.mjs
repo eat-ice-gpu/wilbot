@@ -307,8 +307,20 @@ const selectModelCalls = []
 // 默认 follow 给空流；某条断言要喂历史消息时把它设成一个 records 数组，
 // follow 会吐一帧 snapshot 就把流结束掉（走真实的分支，不是直接塞 state）。
 let nextSnapshotRecords = null
+/*
+ * 换设备场景：登记表里的 mainSessionId 在本机不存在时，宿主列表长什么样。
+ * null = 用默认那份（只有 s1）；设成数组时下一次 remote.list 返回它。
+ * 2026-11-25 用户报「手机上装完，原工作区凭空多出一个会话」，
+ * 根因之一就是启动 effect 借用了「列表第一条」的 cwd —— 这几条断言把它钉住。
+ */
+let nextListItems = null
 const fakeRemoteSession = {
-  list: async () => ({ ok: true, value: { items: [{ sessionId: 's1', cwd: 'D:\\work\\chat' }] } }),
+  // 默认列表里只有常驻会话 s1。某些断言要模拟「换了一台设备、登记表里的 id 在本机不存在」，
+  // 就临时换一份列表（见 nextListItems）。
+  list: async () => ({
+    ok: true,
+    value: { items: nextListItems || [{ sessionId: 's1', cwd: 'D:\\work\\chat' }] },
+  }),
   follow: async (params) => {
     followCalls.push(params)
     const records = nextSnapshotRecords
@@ -470,6 +482,20 @@ const WILBOT_STATE = {
     user: { kind: 'user', mime: 'image/png', bytes: 4096, updatedAt: 1700000000000 },
     assistant: null,
   },
+  // 背景（2026-11-25）：默认无，测试里要验「切预设 → 整页有 data-backdrop」。
+  // opacity 从第二轮起是 0~1 的小数（原来是 'soft'/'mid'/'strong' 三档字符串）。
+  backdrop: { preset: 'none', opacity: 0.72, custom: null },
+}
+
+/* 表情包（2026-11-28）：内置 2 张（只读）+ 我的 1 张（可删），够验「两段拼一个网格」。 */
+const STICKER_STATE = {
+  builtin: [
+    { id: 'builtin:fish-01', file: 'fish-01.webp', name: '叨叨叨', mime: 'image/webp' },
+    { id: 'builtin:fish-02', file: 'fish-02.webp', name: '又错了', mime: 'image/webp' },
+  ],
+  mine: [{ id: 'stk-abc123', file: 'stk-abc123.webp', name: '我的猫猫', mime: 'image/webp' }],
+  limits: { maxBytes: 2097152, maxCount: 60 },
+  builtinName: '大肥鱼',
 }
 
 const fakeFetchCalls = []
@@ -558,6 +584,9 @@ const fakeFetch = async (url, init) => {
       backupLogs: [{ time: Date.now() - 90000, text: '已把 state.20261113-221345.json 还原到 state.json' }],
       // 人格摘要（面板收起时只显示这个；正文要展开编辑器才 GET /persona 拿）
       persona: { enabled: true, customOn: false, chars: 742, attached: 1 },
+      // 记忆插件探测结果（2026-11-28）：默认为「没有」——
+      // 这一版要验的就是「没装时面板上会标一句」，装了反而什么都不显示。
+      memory: { tools: [], has: false, note: '没有记忆插件' },
     })
   }
   if (u.endsWith('/wilbot/api/status')) {
@@ -720,6 +749,51 @@ const fakeFetch = async (url, init) => {
         assistant: null,
       },
     })
+  }
+  // 背景（2026-11-25）：三条路由分开断言，别让「选预设」和「传图」混成一个分支。
+  if (u.includes('/wilbot/api/backdrop/image')) {
+    const body = init && init.body ? JSON.parse(init.body) : {}
+    return ok({
+      backdrop: {
+        preset: 'none',
+        opacity: 0.72,
+        custom: { mime: 'image/png', bytes: 4096, updatedAt: 1700000123000 },
+      },
+      // 顺带把传进来的图记在 calls 里，断言能查到它
+      dataUrl: body && body.dataUrl ? 'posted' : '',
+    })
+  }
+  if (u.includes('/wilbot/api/backdrop')) {
+    const body = init && init.body ? JSON.parse(init.body) : {}
+    return ok({
+      backdrop: {
+        preset: body && body.preset ? body.preset : 'none',
+        // opacity 第二轮起是数字；回不去就按默认 0.72。
+        opacity: body && typeof body.opacity === 'number' ? body.opacity : 0.72,
+        custom: null,
+      },
+    })
+  }
+  // 表情包（2026-11-28）：一个 GET 列表、一个 POST 导入、一个 DELETE 删除。
+  if (u.includes('/wilbot/api/stickers/raw')) {
+    return { ok: true, status: 200, json: async () => ({}) }
+  }
+  if (u.includes('/wilbot/api/stickers')) {
+    const method = String((init && init.method) || 'GET').toUpperCase()
+    if (method === 'DELETE') {
+      const id = String(u.split('id=')[1] || '')
+      return ok({ ...STICKER_STATE, mine: STICKER_STATE.mine.filter((it) => it.id !== id) })
+    }
+    if (method === 'POST') {
+      const body = JSON.parse(String((init && init.body) || '{}'))
+      return ok({
+        ...STICKER_STATE,
+        mine: STICKER_STATE.mine.concat([
+          { id: 'stk-new001', file: 'stk-new001.webp', name: String(body.name || '新图'), mime: 'image/webp' },
+        ]),
+      })
+    }
+    return ok(STICKER_STATE)
   }
   // 官方 workbuddy 插件的 usage 文档：**不包 {ok,data}**，就是原样的对象。
   if (u.includes('/plugins/dsh-connect-workbuddy/usage')) {
@@ -1348,6 +1422,56 @@ await check('新话题落在 wilbot 自己的目录（读 /session 返回的 hom
   if (createCalls.length !== 1) throw new Error(`点新话题应建 1 个会话，实际 ${createCalls.length}`)
   const cwd = createCalls[0] && createCalls[0].cwd
   if (cwd !== 'D:\\work\\wilbot') throw new Error(`新话题 cwd 不对：${cwd}`)
+})
+
+/*
+ * 2026-11-25 用户报：手机上装完 wilbot，面板一打开，**原工作区凭空多出一个会话**。
+ * 根因：启动 effect 在「登记表里的会话在本机不存在」时，先拿 `items[0].cwd` 兜底，
+ * 再 `sessions.create({cwd})` —— 于是照着宿主里第一条会话的目录建了一条新会话。
+ * 正确行为：cwd 只能取 wilbot 自己的 home；能复用同目录的空会话就别新建。
+ */
+await check('换设备启动：不借用别的会话目录新建（用户 2026-11-25「原工作区凭空多出一个会话」）', async () => {
+  createCalls.length = 0
+  // 模拟另一台设备：登记表里还是老 id（s1 换成了别的 id），本机列表里只有一条别人的会话。
+  const realMain = WILBOT_STATE.mainSessionId
+  WILBOT_STATE.mainSessionId = 'session-from-another-device'
+  nextListItems = [{ sessionId: 'someone-else', cwd: 'D:\\work\\聊天', blank: false }]
+  try {
+    await renderActivePartition(await renderPage())
+    if (createCalls.length !== 1) throw new Error(`应当建 1 个会话，实际 ${createCalls.length}`)
+    const cwd = createCalls[0] && createCalls[0].cwd
+    if (cwd === 'D:\\work\\聊天') {
+      throw new Error('又照着「列表第一条」的目录建会话了 —— 这正是用户说的「原工作区凭空多出一个会话」')
+    }
+    if (cwd !== 'D:\\work\\wilbot') throw new Error(`新建会话的 cwd 应取 home，实际 ${cwd}`)
+  } finally {
+    WILBOT_STATE.mainSessionId = realMain
+    nextListItems = null
+  }
+})
+
+await check('换设备启动：home 目录里已有空会话就复用，不再新建', async () => {
+  createCalls.length = 0
+  const realMain = WILBOT_STATE.mainSessionId
+  WILBOT_STATE.mainSessionId = 'session-from-another-device'
+  // 本机列表里有一条 blank 且 cwd 正好是 wilbot home 的会话 —— 应当直接接管它。
+  nextListItems = [
+    { sessionId: 'someone-else', cwd: 'D:\\work\\聊天', blank: false },
+    { sessionId: 'reusable-blank', cwd: 'D:\\work\\wilbot', blank: true },
+  ]
+  try {
+    const { rendered } = await renderActivePartition(await renderPage())
+    if (createCalls.length !== 0) throw new Error(`有可复用的空会话却新建了 ${createCalls.length} 个`)
+    // 复用的会话不在假登记表的 topics 里，所以没有对应的话题行；
+    // 这里验「面板确实把它当成了当前会话」—— 输入框 Placeholder 只在 activeId 有值时才变。
+    const inputs = findByClass(rendered, 'wilbot-input')
+    if (inputs.length !== 1) throw new Error(`聊天分区缺输入框，实际 ${inputs.length}`)
+    const ph = String(inputs[0].props.placeholder || '')
+    if (!ph.includes('说点什么')) throw new Error(`复用的会话没被当成当前会话（占位：${ph}）`)
+  } finally {
+    WILBOT_STATE.mainSessionId = realMain
+    nextListItems = null
+  }
 })
 
 await check('工作台有「在原生界面打开当前话题」入口，点了会调 uiWorkspace.openSession', async () => {
@@ -2300,6 +2424,71 @@ await check('注入消息（记忆/时间上下文/运行上下文）不进聊�
   }
 })
 
+await check('插件派给模型的任务（dream/reflect）整轮静音，不把「本组整理完成」显示给用户', async () => {
+  // 用户 2026-11-26 截图问「这个是什么」：聊天流里连着三条「本组整理完成」。
+  // 根因：meow-memory 把 dream 任务当 user/message 注入（source.kind =
+  // 'plugin:meow-memory'，正文以 [meow-memory-dream] 开头），提示词最后一句是
+  // 「完成后直接回复"本组整理完成"」。注入消息本身早被过滤了，但**模型那句回答
+  // 是普通 assistant/message，没有任何来源标记** → 被当成正常回复显示。
+  // 修法：按「轮」静音 —— 见到这类任务注入就把本轮后续 assistant 全丢，
+  // 遇 turn/end 或真正的用户消息解除。
+  const now = Date.now()
+  const ev = (seq, time, msg) => ({ event: { type: msg.type, seq, time, data: msg.data } })
+  nextSnapshotRecords = [
+    // 一个正常来回
+    ev(1, now, {
+      type: 'user/message',
+      data: { content: [{ type: 'text', text: '帮我看看今天几号' }], source: { kind: 'user' } },
+    }),
+    ev(2, now + 100, {
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'text', text: '今天是 26 号' }] } },
+    }),
+    // 静音轮：插件注入任务 → 模型回答 → 轮结束
+    ev(3, now + 200, {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: '[meow-memory-dream] 记忆整理任务（dream）\n…' }],
+        source: { kind: 'plugin:meow-memory' },
+      },
+    }),
+    ev(4, now + 300, {
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'text', text: '本组整理完成' }] } },
+    }),
+    ev(5, now + 400, { type: 'turn/end', data: { reason: { kind: 'completed' } } }),
+    // 静音解除后的一轮：必须照常显示
+    ev(6, now + 500, {
+      type: 'user/message',
+      data: { content: [{ type: 'text', text: '那明天呢' }], source: { kind: 'user' } },
+    }),
+    ev(7, now + 600, {
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'text', text: '明天 27 号' }] } },
+    }),
+  ]
+
+  const page = await renderPage()
+  const body = page.props.children[1]
+  const partitionEl = (body.props.children || []).filter(Boolean)[0]
+  const rendered = await mount(partitionEl.type, partitionEl.props || {}, {
+    maxPasses: 20,
+    act: (t) => {
+      if (!findByClass(t, 'wilbot-msg').length) return false
+    },
+  })
+
+  const host = await expand(rendered)
+  const msgs = findByClass(host, 'wilbot-msg')
+  const text = collectText(host).join('')
+  if (text.includes('本组整理完成')) throw new Error('「本组整理完成」不该出现在聊天流里')
+  if (!text.includes('今天是 26 号')) throw new Error('静音前的那轮回复被误删了')
+  if (!text.includes('明天 27 号')) throw new Error('静音没有解除，后面那轮真实回复被吞了')
+  if (msgs.length !== 4) {
+    throw new Error(`应剩 2 问 2 答共 4 条，实际 ${msgs.length} 条：${msgs.map((n) => collectText(n).join('').slice(0, 12)).join(' | ')}`)
+  }
+})
+
 await check('头像（用户 2026-11-15 点单）：消息旁有头像，且自定义图走 /avatar/raw', async () => {
   const now = Date.now()
   const ev = (seq, time, msg) => ({ event: { type: msg.type, seq, time, data: msg.data } })
@@ -2435,9 +2624,11 @@ await check('头像设置：面板里能选图上传 / 恢复默认，且不会�
   if (!text.includes('选图片')) throw new Error('未自定义的那一行应有「选图片」')
   if (!text.includes('恢复默认')) throw new Error('已自定义的那一行应有「恢复默认」')
 
-  // 两个隐藏的 file input（accept 限定图片），它是「自己选择图片上传」的入口
-  const files = findByTag(host, 'input').filter((n) => n.props.type === 'file')
-  if (files.length !== 2) throw new Error(`应有 2 个 file input，实际 ${files.length}`)
+  // 两个隐藏的 file input（accept 限定图片），它是「自己选择图片上传」的入口。
+  // 2026-11-25：面板里新增了「背景」块，也带一个 file input，所以这里不能数整个面板的
+  // 所有 input —— 必须只在头像那两行里面数，否则会数成 3 个（实际踩过）。
+  const files = rows.reduce((acc, row) => acc.concat(findByTag(row, 'input').filter((n) => n.props.type === 'file')), [])
+  if (files.length !== 2) throw new Error(`头像区应有 2 个 file input，实际 ${files.length}`)
   for (const f of files) {
     const accept = String(f.props.accept || '')
     if (!accept.includes('image/png') || !accept.includes('image/jpeg')) {
@@ -2710,6 +2901,59 @@ await check('输入框工具条（用户 2026-11-15 点单）：图片 / 文件 
   }
   if (inputs[0].props.multiple !== true) throw new Error('图片输入框应允许多选')
   if (String(inputs[1].props.accept || '') !== '') throw new Error('文件输入框不该限制类型')
+})
+
+await check('输入框工具条图标（用户 2026-11-27）：前两个是线条 SVG，第三个是他指定的位图小脸，不再用 emoji', async () => {
+  const { rendered } = await renderActivePartition(await renderPage())
+  const host = await expand(rendered)
+  const barTree = await expand(findByClass(host, 'wilbot-composer-bar')[0])
+  const tools = findByClass(barTree, 'wilbot-tool')
+  if (tools.length !== 3) throw new Error(`应有 3 个工具按钮，实际 ${tools.length}`)
+
+  const textOf = (node) => String(collectText(node) || '')
+
+  // 图标是函数组件（ComposerImageIcon 等），假 React 不会自动渲染子组件，
+  // 必须 expand 一遍才能看到里面的 <svg> / <img>。
+  const expanded = []
+  for (const t of tools) expanded.push(await expand(t))
+
+  // 前两个：必须是 svg，不能还是 emoji 字符（emoji 在不同系统上形状不一，和界面其它线条图标不是一个语汇）
+  for (const idx of [0, 1]) {
+    const label = textOf(tools[idx])
+    for (const ch of ['🖼', '📄', '😊']) {
+      if (label.includes(ch)) throw new Error(`第 ${idx + 1} 个按钮里还有 emoji ${ch}：${label}`)
+    }
+    const svgs = findByTag(expanded[idx], 'svg', [])
+    if (svgs.length !== 1) throw new Error(`第 ${idx + 1} 个按钮应有 1 个内联 svg 图标，实际 ${svgs.length}`)
+    const svg = svgs[0]
+    if (svg.props.width !== 15 || svg.props.height !== 15) {
+      throw new Error(`图标该是 15x15（和 26x26 的按钮成比例），实际 ${svg.props.width}x${svg.props.height}`)
+    }
+    if (svg.props.fill !== 'none') throw new Error('线条图标必须 fill:none，否则会糊成一团')
+    // 描边必须跟 currentColor，这样 hover/禁用能自动变色，不用另写一套 CSS
+    const strokes = []
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (n.props && n.props.stroke) strokes.push(n.props.stroke)
+      if (n.props) walk(n.props.children)
+    }
+    walk(svg)
+    if (!strokes.length) throw new Error(`第 ${idx + 1} 个图标没有任何 stroke`)
+    if (strokes.some((s) => s !== 'currentColor')) {
+      throw new Error(`第 ${idx + 1} 个图标的描边必须全是 currentColor，实际 ${strokes.join(',')}`)
+    }
+  }
+
+  // 第三个：用户那张图的圆脸。必须是 img 且 src 是内联 data URL（不能走网络、不能读本地文件）
+  const faces = findByClass(expanded[2], 'wilbot-tool-face')
+  if (faces.length !== 1) throw new Error(`表情按钮里应有 1 个位图小脸，实际 ${faces.length}`)
+  const src = String(faces[0].props.src || '')
+  if (!src.startsWith('data:image/png;base64,')) {
+    throw new Error(`小脸必须是内联 PNG data URL（离线可用），实际开头：${src.slice(0, 32)}`)
+  }
+  if (src.length < 1000) throw new Error(`内联图太小了，可能是占位：${src.length} 字符`)
+  if (faces[0].props.draggable !== false) throw new Error('小脸不该能被拖走')
 })
 
 await check('表情面板（用户 2026-11-15 点单）：点一下往草稿里插字符，点外面或 Esc 收起', async () => {
@@ -3071,6 +3315,260 @@ await check('会话还没就绪时也可以先打字（用户 2026-11-18：新�
   } finally {
     holdSession = false
   }
+})
+
+await check('背景（用户 2026-11-25 两轮）：铺满整页，预设 / 传图 / 遮罩滑块都能用', async () => {
+  // 用户原话第一轮：「我想给咱的wilbot界面加一个壁纸一样的背景」+「只铺聊天区」
+  // 第二轮（m17062）：「关于那个遮罩我希望设置成滑块，关于背景范围我希望设置大一点，
+  //                      第一张图范围都可以覆盖」→ 铺整页 + 三档按钮换滑块。
+  // 这条钉住四件事：
+  //   ① 默认（preset=none 且没自定义图）不生成任何 data-backdrop —— 和没这功能时一样
+  //   ② 选预设后 **.wilbot-page** 上有 data-backdrop='preset' + data-preset + --wilbot-backdrop-mask
+  //   ③ 传自定义图后走 data-backdrop='image'，style 里 --wilbot-backdrop-url 指向 /backdrop/raw
+  //   ④ 遮罩是滑块（input[type=range]）+ 百分比，松手才 POST opacity 数字
+  // 另验「不再只铺聊天区」：.wilbot-conv 上不该再有 data-backdrop。
+  const css = injectedStyles.map((s) => String(s.textContent || '')).join('\n')
+  for (const sel of [
+    ".wilbot-page[data-backdrop]::before",
+    ".wilbot-page[data-backdrop='image']::before",
+    "data-preset='aurora'",
+    "--wilbot-backdrop-mask",
+  ]) {
+    if (!css.includes(sel)) throw new Error(`样式里缺少背景规则：${sel}`)
+  }
+  // 窄屏必须关掉背景（手机上大图 + 遮罩会掉帧）
+  if (!/@media \(max-width: 760px\)[\s\S]*?\.wilbot-page\[data-backdrop\]::before/.test(css)) {
+    throw new Error('窄屏断点里没有关掉背景的规则')
+  }
+
+  // —— ① 默认态：整页上不该有任何 data-backdrop ——
+  const plain = await renderPage()
+  const plainHost = await expand(plain)
+  const plainPage = findByClass(plainHost, 'wilbot-page')[0]
+  if (!plainPage) throw new Error('没找到 .wilbot-page')
+  if (plainPage.props['data-backdrop'] !== undefined) {
+    throw new Error(`默认不该铺背景，实际 data-backdrop=${JSON.stringify(plainPage.props['data-backdrop'])}`)
+  }
+
+  try {
+    // —— ② 选预设：整页出现 data-backdrop='preset'，聊天区不再带 ——
+    WILBOT_STATE.backdrop = { preset: 'aurora', opacity: 0.86, custom: null }
+    const page2 = await renderPage()
+    const host2 = await expand(page2)
+    const pageEl = findByClass(host2, 'wilbot-page')[0]
+    if (!pageEl) throw new Error('预设态没找到 .wilbot-page')
+    if (pageEl.props['data-backdrop'] !== 'preset') {
+      throw new Error(`预设态 data-backdrop 应为 preset，实际 ${String(pageEl.props['data-backdrop'])}`)
+    }
+    if (pageEl.props['data-preset'] !== 'aurora') throw new Error(`data-preset 应为 aurora，实际 ${String(pageEl.props['data-preset'])}`)
+    const maskVar = (pageEl.props.style || {})['--wilbot-backdrop-mask']
+    if (String(maskVar) !== '0.86') {
+      throw new Error(`遮罩应通过 --wilbot-backdrop-mask 传 0.86，实际 ${JSON.stringify(maskVar)}`)
+    }
+    const conv2 = findByClass(host2, 'wilbot-conv')[0]
+    if (conv2 && conv2.props['data-backdrop'] !== undefined) {
+      throw new Error('背景已提到整页，聊天区上不该再有 data-backdrop')
+    }
+
+    // —— ③ 传自定义图：变成 image 模式，style 里带 /backdrop/raw 的 url ——
+    WILBOT_STATE.backdrop = {
+      preset: 'none',
+      opacity: 0.72,
+      custom: { mime: 'image/png', bytes: 4096, updatedAt: 1700000777000 },
+    }
+    const page3 = await renderPage()
+    const host3 = await expand(page3)
+    const pageEl3 = findByClass(host3, 'wilbot-page')[0]
+    if (!pageEl3) throw new Error('自定义图态没找到 .wilbot-page')
+    if (pageEl3.props['data-backdrop'] !== 'image') {
+      throw new Error(`有自定义图时 data-backdrop 应为 image，实际 ${String(pageEl3.props['data-backdrop'])}`)
+    }
+    const styleStr = JSON.stringify(pageEl3.props.style || {})
+    if (!styleStr.includes('/wilbot/api/backdrop/raw')) {
+      throw new Error(`自定义图应把 --wilbot-backdrop-url 指向 /backdrop/raw，实际 style=${styleStr}`)
+    }
+    if (!styleStr.includes('v=1700000777000')) {
+      throw new Error(`背景图 URL 应带 v=<updatedAt> 破缓存，实际 style=${styleStr}`)
+    }
+
+    // —— ④ 面板里的设置控件：预设 4 颗 / 遮罩是滑块 / 一个 file input / 能发 POST ——
+    const panels = findComponent(host3, 'WorkbenchPanel')
+    if (!panels.length) throw new Error('没找到 WorkbenchPanel')
+    const panelTree = await mount(panels[0].type, panels[0].props || {}, { maxPasses: 12 })
+    const panelHost = await expand(panelTree)
+    const chips = findByClass(panelHost, 'wilbot-bd-chip')
+    if (chips.length !== 4) throw new Error(`背景预设应有 4 颗按钮，实际 ${chips.length}`)
+    const chipText = chips.map((c) => collectText(c).join('')).join('|')
+    for (const want of ['无', '极光', '黄昏', '纸纹']) {
+      if (!chipText.includes(want)) throw new Error(`背景按钮里缺「${want}」，实际 ${chipText}`)
+    }
+    // 遮罩：滑块 + 百分比，且不能再有「遮罩 淡/中/浓」按钮
+    const ranges = findByClass(panelHost, 'wilbot-bd-range').filter((n) => n.props && n.props.type === 'range')
+    if (ranges.length !== 1) throw new Error(`遮罩应有 1 个滑块，实际 ${ranges.length}`)
+    if (ranges[0].props.max !== '100' || ranges[0].props.min !== '0') {
+      throw new Error(`滑块范围应为 0~100，实际 min=${String(ranges[0].props.min)} max=${String(ranges[0].props.max)}`)
+    }
+    const pct = findByClass(panelHost, 'wilbot-bd-pct').map((n) => collectText(n).join('')).join('')
+    if (!pct.includes('72%')) throw new Error(`滑块旁应显示 72%，实际 ${pct}`)
+    if (chipText.includes('遮罩')) throw new Error(`遮罩不该再是按钮（用户要滑块），实际 ${chipText}`)
+    // 背景区的 file input
+    const bdRows = findByClass(panelHost, 'wilbot-backdrop-row')
+    if (!bdRows.length) throw new Error('没找到 .wilbot-backdrop-row')
+    const bdFile = findByTag(bdRows[0], 'input').filter((n) => n.props.type === 'file')
+    if (bdFile.length !== 1) throw new Error(`背景区应有 1 个 file input，实际 ${bdFile.length}`)
+
+    // 拖动滑块 → 只改本地显示值，不发请求；松手（mouseup）才 POST 数字
+    // 2026-11-25 真 bug 回归：绝不能挂 onChangeCapture —— 捕获阶段先于 onChange 跑，
+    // 每动一格就提交上一步并把滑块弹回/禁用掉，表现是「按住拖不动」。
+    if (ranges[0].props.onChangeCapture) {
+      throw new Error('滑块不该挂 onChangeCapture（会让拖动时每步提交一次，滑块拖不动）')
+    }
+    const before = fakeFetchCalls.length
+    ranges[0].props.onChange({ target: { value: '45' } })
+    await new Promise((r) => setTimeout(r, 30))
+    const postedDuringDrag = fakeFetchCalls
+      .slice(before)
+      .filter((c) => String(c.url).includes('/wilbot/api/backdrop'))
+    if (postedDuringDrag.length) throw new Error('拖动过程中不该发请求（会打满端点）')
+    ranges[0].props.onMouseUp()
+    await new Promise((r) => setTimeout(r, 30))
+    const posted = fakeFetchCalls
+      .slice(before)
+      .filter((c) => String(c.url).includes('/wilbot/api/backdrop') && String((c.init && c.init.method) || '').toUpperCase() === 'POST')
+    if (!posted.length) throw new Error('松手没有 POST /backdrop')
+    const payload = JSON.parse(posted[0].init.body)
+    if (typeof payload.opacity !== 'number' || Math.abs(payload.opacity - 0.45) > 1e-6) {
+      throw new Error(`POST 的 opacity 应为数字 0.45，实际 ${JSON.stringify(payload)}`)
+    }
+
+    // 点「黄昏」→ POST /backdrop 且带 {preset:'dusk'}
+    const before2 = fakeFetchCalls.length
+    const dusk = chips.find((c) => collectText(c).join('') === '黄昏')
+    if (!dusk) throw new Error('找不到「黄昏」按钮')
+    dusk.props.onClick()
+    await new Promise((r) => setTimeout(r, 30))
+    const posted2 = fakeFetchCalls
+      .slice(before2)
+      .filter((c) => String(c.url).includes('/wilbot/api/backdrop') && String((c.init && c.init.method) || '').toUpperCase() === 'POST')
+    if (!posted2.length) throw new Error('点预设没有 POST /backdrop')
+    const payload2 = JSON.parse(posted2[0].init.body)
+    if (payload2.preset !== 'dusk') throw new Error(`POST 的 preset 应为 dusk，实际 ${JSON.stringify(payload2)}`)
+  } finally {
+    WILBOT_STATE.backdrop = { preset: 'none', opacity: 0.72, custom: null }
+  }
+})
+
+/* 表情包（用户 2026-11-28 点单）：内置那批随插件包走、只读；自己导入的能删；
+   点一张走官方上传通道变成待发附件（不是直接发出去）。 */
+await check('表情包（用户 2026-11-28）：内置只读 + 我的可删，点一张进待发附件', async () => {
+  const page = await renderPage()
+  const body = page.props.children[1]
+  const partitionEl = (body.props.children || []).filter(Boolean)[0]
+  const uploaded = []
+  uploadCalls.length = 0
+
+  await mount(partitionEl.type, partitionEl.props || {}, {
+    maxPasses: 60,
+    acts: [
+      // 1) 等会话就绪（点表情要 activeId）
+      (t) => {
+        const inputs = findByClass(t, 'wilbot-input')
+        if (!inputs.length) return false
+        if (inputs[0].props.disabled) return false
+      },
+      // 2) 打开表情浮层 → 切到「表情包」页
+      (t) => {
+        const btns = findByClass(t, 'wilbot-tool')
+        if (btns.length !== 3) return false
+        const tabs = findByClass(t, 'wilbot-emoji-tab')
+        if (!tabs.length) btns[2].props.onClick()
+        else tabs[1].props.onClick()
+      },
+      // 3) 两段都渲染出来了，且内置排在前面、没有删除按钮
+      (t) => {
+        const grid = findByClass(t, 'wilbot-stk-grid')
+        if (!grid.length) return false
+        const cells = findByClass(t, 'wilbot-stk')
+        if (cells.length !== 3) throw new Error(`应有 3 张（内置 2 + 我的 1），实际 ${cells.length}`)
+        const dels = findByClass(t, 'wilbot-stk-del')
+        if (dels.length !== 1) throw new Error(`只有「我的」那张有删除按钮，实际 ${dels.length}`)
+        const imgs = findByTag(grid[0], 'img').map((n) => String(n.props.src || ''))
+        if (!imgs.some((s) => s.includes('builtin=fish-01'))) throw new Error('内置图的 src 应走 ?builtin=')
+        if (!imgs.some((s) => s.includes('id=stk-abc123'))) throw new Error('我的图的 src 应走 ?id=')
+        // 内置的必须是 button（只读、点了就发），我的必须是 div（里面有权删除按钮）
+        const tags = cells.map((c) => c.type)
+        if (tags[0] !== 'button' || tags[1] !== 'button') throw new Error('内置表情应该是 button')
+        if (tags[2] !== 'div') throw new Error('我的表情应该是 div（里面还要放删除按钮）')
+      },
+      // 4) 点内置那张 → 抓图 → 走 uploadImage 进待发附件
+      async (t) => {
+        const cells = findByClass(t, 'wilbot-stk')
+        if (cells.length !== 3) return false
+        cells[0].props.onClick()
+      },
+      // 5) 等上传真的发生
+      (t) => {
+        if (!uploadCalls.length) return false
+        const c = uploadCalls[0]
+        if (c.kind !== 'image') throw new Error(`表情应走 uploadImage，实际走的是 ${c.kind}`)
+        if (!c.mediaType || !String(c.mediaType).startsWith('image/')) {
+          throw new Error(`表情的 mediaType 不对：${c.mediaType}`)
+        }
+        uploaded.push(c)
+      },
+    ],
+  })
+
+  // 6) 删除「我的」那张 → DELETE /stickers?id=
+  const page2 = await renderPage()
+  const body2 = page2.props.children[1]
+  const el2 = (body2.props.children || []).filter(Boolean)[0]
+  fakeFetchCalls.length = 0
+  await mount(el2.type, el2.props || {}, {
+    maxPasses: 60,
+    acts: [
+      (t) => {
+        const btns = findByClass(t, 'wilbot-tool')
+        if (btns.length !== 3) return false
+        const tabs = findByClass(t, 'wilbot-emoji-tab')
+        if (!tabs.length) btns[2].props.onClick()
+        else tabs[1].props.onClick()
+      },
+      (t) => {
+        const dels = findByClass(t, 'wilbot-stk-del')
+        if (!dels.length) return false
+        dels[0].props.onClick({ stopPropagation() {} })
+      },
+      () => {
+        const hit = fakeFetchCalls.filter(
+          (c) => String(c.url).includes('/wilbot/api/stickers') && String((c.init && c.init.method) || '').toUpperCase() === 'DELETE',
+        )
+        if (!hit.length) throw new Error('点删除没有发 DELETE /stickers')
+        if (!String(hit[0].url).includes('id=stk-abc123')) throw new Error(`删除的 id 不对：${hit[0].url}`)
+      },
+    ],
+  })
+})
+
+// —— 第 58 条：没装记忆插件时，面板上要标一句（2026-11-28） ——
+await check('没装记忆插件时工作台标一句「没装记忆插件」，装了就不显示（用户 2026-11-28）', async () => {
+  const panelEl = await benchElement()
+
+  const host = await mount(panelEl.type, panelEl.props || {}, { maxPasses: 20 })
+  await expand(host)
+  const flat = collectText(host)
+  if (!flat.includes('记忆')) throw new Error(`没装记忆插件时应该出现一行「记忆」，实际文本=${flat}`)
+  if (!flat.includes('没装记忆插件')) throw new Error('应该明确写「没装记忆插件」')
+
+  // 反向：装了就不该出现这一行
+  const withMem = {
+    ...panelEl.props,
+    data: { ...(panelEl.props.data || {}), memory: { tools: ['memory_remember'], has: true, note: '' } },
+  }
+  const host2 = await mount(panelEl.type, withMem, { maxPasses: 20 })
+  await expand(host2)
+  const flat2 = collectText(host2)
+  if (flat2.includes('没装记忆插件')) throw new Error('装了记忆插件时不该显示「没装记忆插件」')
 })
 
 for (const n of notes) console.log(n)

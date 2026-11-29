@@ -1,0 +1,216 @@
+{
+  "name": "大肥鱼",
+  "note": "随插件包自带的一批表情，只读、删不掉。",
+  "stickers": [
+    {
+      "file": "fish-01.webp",
+      "name": "叨叨叨",
+      "w": 320,
+      "h": 320,
+      "bytes": 24398
+    },
+    {
+      "file": "fish-02.webp",
+      "name": "又错了",
+      "w": 320,
+      "h": 320,
+      "bytes": 23600
+    },
+    {
+      "file": "fish-03.webp",
+      "name": "这用户说的啥",
+      "w": 320,
+      "h": 320,
+      "bytes": 16696
+    },
+    {
+      "file": "fish-04.webp",
+      "name": "大模型？",
+      "w": 240,
+      "h": 320,
+      "bytes": 14006
+    },
+    {
+      "file": "fish-05.webp",
+      "name": "把钱还我",
+      "w": 320,
+      "h": 320,
+      "bytes": 13272
+    },
+    {
+      "file": "fish-06.webp",
+      "name": "笑脸",
+      "w": 320,
+      "h": 318,
+      "bytes": 11394
+    },
+    {
+      "file": "fish-07.webp",
+      "name": "摸摸头",
+      "w": 195,
+      "h": 320,
+      "bytes": 13018
+    },
+    {
+      "file": "fish-08.webp",
+      "name": "吃白饭",
+      "w": 320,
+      "h": 320,
+      "bytes": 24596
+    },
+    {
+      "file": "fish-09.webp",
+      "name": "高等模型",
+      "w": 320,
+      "h": 320,
+      "bytes": 20190
+    },
+    {
+      "file": "fish-10.webp",
+      "name": "眼光真棒",
+      "w": 320,
+      "h": 320,
+      "bytes": 18594
+    },
+    {
+      "file": "fish-11.webp",
+      "name": "CPU冒烟",
+      "w": 320,
+      "h": 320,
+      "bytes": 15934
+    },
+    {
+      "file": "fish-12.webp",
+      "name": "噢哟",
+      "w": 320,
+      "h": 320,
+      "bytes": 16266
+    },
+    {
+      "file": "fish-13.webp",
+      "name": "收到",
+      "w": 320,
+      "h": 320,
+      "bytes": 16134
+    },
+    {
+      "file": "fish-14.webp",
+      "name": "瞎编一个",
+      "w": 320,
+      "h": 293,
+      "bytes": 27486
+    },
+    {
+      "file": "fish-15.webp",
+      "name": "你什么意思",
+      "w": 230,
+      "h": 320,
+      "bytes": 13048
+    },
+    {
+      "file": "fish-16.webp",
+      "name": "咪咪咪",
+      "w": 320,
+      "h": 256,
+      "bytes": 11926
+    },
+    {
+      "file": "fish-17.webp",
+      "name": "立绘",
+      "w": 213,
+      "h": 320,
+      "bytes": 10236
+    },
+    {
+      "file": "fish-18.webp",
+      "name": "一起看",
+      "w": 320,
+      "h": 179,
+      "bytes": 13924
+    },
+    {
+      "file": "fish-19.webp",
+      "name": "好怪哦",
+      "w": 320,
+      "h": 320,
+      "bytes": 29748
+    },
+    {
+      "file": "fish-20.webp",
+      "name": "快下来",
+      "w": 320,
+      "h": 320,
+      "bytes": 19266
+    },
+    {
+      "file": "fish-21.webp",
+      "name": "抢不到Dream",
+      "w": 320,
+      "h": 320,
+      "bytes": 24012
+    },
+    {
+      "file": "fish-22.webp",
+      "name": "蒸功夫",
+      "w": 320,
+      "h": 320,
+      "bytes": 18362
+    },
+    {
+      "file": "fish-23.webp",
+      "name": "你接着编",
+      "w": 320,
+      "h": 240,
+      "bytes": 21480
+    },
+    {
+      "file": "fish-24.webp",
+      "name": "算token",
+      "w": 320,
+      "h": 320,
+      "bytes": 23412
+    },
+    {
+      "file": "fish-25.webp",
+      "name": "设计图",
+      "w": 258,
+      "h": 320,
+      "bytes": 26136
+    },
+    {
+      "file": "fish-26.webp",
+      "name": "死鬼",
+      "w": 320,
+      "h": 320,
+      "bytes": 19422
+    },
+    {
+      "file": "fish-27.webp",
+      "name": "偷偷吃token",
+      "w": 212,
+      "h": 320,
+      "bytes": 22362
+    },
+    {
+      "file": "fish-28.webp",
+      "name": "专武呢",
+      "w": 320,
+      "h": 320,
+      "bytes": 21704
+    },
+    {
+      "file": "fish-29.webp",
+      "name": "坠机了",
+      "w": 320,
+      "h": 286,
+      "bytes": 26432
+    },
+    {
+      "file": "fish-30.webp",
+      "name": "先赶走吧",
+      "w": 320,
+      "h": 320,
+      "bytes": 18572
+    }
+  ]
+}

@@ -28,6 +28,9 @@
  *     此时 Origin 与 Host 都是他自己的域名，只比两者相等挡不住）；
  *   · 写操作必须是 application/json + 无跨站标记——text/plain 这类「简单请求」
  *     不触发 CORS 预检，是 CSRF 的经典向量；
+ *   · **还要过 DSH 自己的访问检查 `ctx.connection.requestRejection(req)`** ——
+ *     上面几条只判「请求从哪来」，不判「发请求的是不是这个 DSH 的登录用户」。
+ *     2026-11-25 插件市场维护者合并 PR #17765 时正是挑的这一条（见下 connectionBlocked）；
  *   · 路由唯一性守卫——插件热重载 / 多实例时同一路径只许注册一次，
  *     否则第二次注册直接 500，面板永远打不开。
  */
@@ -35,6 +38,8 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rename
 import { rm, realpath, lstat } from 'node:fs/promises'
 import { join, dirname, relative, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { randomBytes } from 'node:crypto'
 import { createQQChannel, discoverEndpoint } from './lib/qq-channel.js'
 import { createBiliChannel } from './lib/bili-channel.js'
 import { createBiliDuty, normalizeDutyConfig } from './lib/bili-duty.js'
@@ -174,6 +179,58 @@ function sameOriginBlocked(req) {
     return `跨站请求被拒绝（sec-fetch-site=${site}）`
   }
   return null
+}
+
+/**
+ * DSH 官方的访问检查（2026-11-25 补）。
+ *
+ * 为什么必须加：上面 `sameOriginBlocked` 那五道闸只判「请求**从哪来**」——
+ * 对端是不是回环、Host 是不是回环、Origin 是否同源、写请求是否 application/json、
+ * sec-fetch-site 是否同源。但一个已经开在浏览器里的网页，只要它自己就在
+ * 127.0.0.1 上，这些条件它全都能满足，于是就能调我们的接口（改通道开关、
+ * 删话题、发 B 站评论草稿……）。
+ *
+ * `ctx.connection.requestRejection()` 多做的就是「这个请求有没有带**这个 DSH 的
+ * 登录凭证**」：浏览器会话 cookie（`dsh-auth-*`）或分发的 API token，两者都没有
+ * 就回 401，Host/Origin 不可信就回 403。这正是市场维护者在 PR #17765 合并时
+ * 指出缺的那一条，不算冤枉我们。
+ *
+ * 拿不到 connection 服务（很老的 DSH，没有这个服务）时返回 null 放行：
+ * 那时只能用上面五道闸，至少要留一条 warn 让人知道少了一层。
+ * 但**服务在、检查本身抛异常**时判为拒绝（fail-closed）——
+ * 静默放行等于这一层形同不存在，正是 dsh-whale-widget 的 issue #136 踩过的坑。
+ *
+ * @returns {null | { code: number, why: string }}
+ */
+function connectionBlocked(ctx, req) {
+  const connection = lookup(ctx, 'connection')
+  if (!connection || typeof connection.requestRejection !== 'function') {
+    if (!connectionBlocked.warned) {
+      connectionBlocked.warned = true
+      try {
+        ctx.logger?.warn?.(
+          `[${PLUGIN_NAME}] 宿主没有 connection 服务，${DEFAULT_API} 只能用回环/同源五道闸（少一层登录校验）`,
+        )
+      } catch {}
+    }
+    return null
+  }
+  let rejection
+  try {
+    rejection = connection.requestRejection(req)
+  } catch (e) {
+    // 服务在、检查却抛异常：判为拒绝。宁可让面板报 403，也不静默放行。
+    return {
+      code: 403,
+      why: `DSH 访问检查出错，已按拒绝处理：${String(e?.message || e)}`,
+    }
+  }
+  if (rejection === undefined || rejection === null) return null
+  const code = Number(rejection) === 401 ? 401 : 403
+  return {
+    code,
+    why: `DSH 拒绝了这个请求（HTTP ${code}）：没有有效的登录凭证，或来源不被信任`,
+  }
 }
 
 function sendJson(res, code, obj) {
@@ -530,6 +587,198 @@ export function apply(ctx, config) {
     const out = {}
     for (const kind of AVATAR_KINDS) out[kind] = readAvatarMeta(kind)
     return out
+  }
+
+  /* ---------------- 表情包图库（用户 2026-11-28 点单） ----------------
+   *
+   * 两段一起做，界面上拼成一个网格：
+   *   · 内置（builtin）—— 跟着插件包走，在 `<插件目录>/assets/stickers/`。
+   *     所有装了这个插件的人都能看到，只读、删不掉。用户原话：
+   *     「我希望咱这个插件可以自带一些」。
+   *   · 我的（mine）—— 用户自己导入的，在 `<dataDir>/stickers/`。
+   *     只在本机，能删。
+   *
+   * 和头像同一套路：**像素单独存文件，索引才进 json**。一张图几百 KB，
+   * 塞进 json 会让每次读列表都去解析它。
+   *
+   * 这也是唯一一处 Host 会读「插件包自己的目录」的地方 —— 所以路径必须
+   * 从 `import.meta.url` 推，不能用 cwd（插件被装到 profile 的 node_modules
+   * 里时 cwd 是 DSH 的启动目录，不是插件目录）。
+   */
+  const stickerDir = join(dataDir, 'stickers')
+  const stickerIndexFile = join(stickerDir, 'stickers.json')
+  const STICKER_MIME = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+  }
+  const STICKER_MIME_BY_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
+  // 单张 2MB：和头像一致。表情包动图本来就不大，超过这个数是用户选错了图。
+  const STICKER_MAX_BYTES = 2 * 1024 * 1024
+  // 60 张上限。不是技术限制，是「用户列表在内存里全量读」的产品边界；
+  // 真要更多得先改成按需分页，那时候再说。
+  const STICKER_MAX_COUNT = 60
+
+  /** 插件包根目录（本文件所在的上一层）。 */
+  const pluginRoot = (() => {
+    try {
+      return dirname(fileURLToPath(import.meta.url))
+    } catch {
+      return process.cwd()
+    }
+  })()
+  const builtinStickerDir = join(pluginRoot, 'assets', 'stickers')
+
+  /** 用户导入的索引。读不出来就当空，不能让一张坏 json 把整个面板带崩。 */
+  function readMineIndex() {
+    const raw = readJsonFile(stickerIndexFile, null)
+    if (!raw || !Array.isArray(raw.items)) return { version: 1, items: [] }
+    const items = []
+    for (const it of raw.items) {
+      if (!it || typeof it !== 'object') continue
+      const id = String(it.id || '')
+      const file = String(it.file || '')
+      // 索引是磁盘上的东西，可能被手改过 —— 逐条校验，别信它。
+      if (!/^stk-[a-z0-9]{6}$/.test(id)) continue
+      if (!/^stk-[a-z0-9]{6}\.(png|jpg|jpeg|webp|gif)$/.test(file)) continue
+      if (!existsSync(join(stickerDir, file))) continue
+      items.push({
+        id,
+        file,
+        name: String(it.name || '').slice(0, 40),
+        addedAt: Number(it.addedAt) || 0,
+      })
+    }
+    return { version: 1, items }
+  }
+
+  function writeMineIndex(items) {
+    writeJsonFile(stickerIndexFile, { version: 1, items })
+  }
+
+  /** 插件包里自带的那批：读 manifest.json，文件不在就跳过（用户可能手动删了）。 */
+  function readBuiltinIndex() {
+    const manifestFile = join(builtinStickerDir, 'manifest.json')
+    const raw = readJsonFile(manifestFile, null)
+    if (!raw || !Array.isArray(raw.stickers)) return { name: '', items: [] }
+    const items = []
+    for (const it of raw.stickers) {
+      if (!it || typeof it !== 'object') continue
+      const file = String(it.file || '')
+      // 只认平铺的文件名，挡住 `../` 这类（manifest 也是随包发的，但一样不信）。
+      if (!/^[a-z0-9][a-z0-9._-]*\.(png|jpg|jpeg|webp|gif)$/i.test(file)) continue
+      if (!existsSync(join(builtinStickerDir, file))) continue
+      const ext = (file.split('.').pop() || '').toLowerCase()
+      items.push({
+        id: `builtin:${file.replace(/\.[^.]+$/, '')}`,
+        file,
+        name: String(it.name || file).slice(0, 40),
+        mime: STICKER_MIME_BY_EXT[ext] || 'image/webp',
+        w: Number(it.w) || 0,
+        h: Number(it.h) || 0,
+        bytes: Number(it.bytes) || 0,
+      })
+    }
+    return { name: String(raw.name || ''), items }
+  }
+
+  /** 给前端的总表：两段分开，前端拼一个网格。 */
+  function readStickers() {
+    const builtin = readBuiltinIndex()
+    const mine = readMineIndex()
+    return {
+      builtin: builtin.items,
+      mine: mine.items.map((it) => {
+        const ext = (it.file.split('.').pop() || '').toLowerCase()
+        return { ...it, mime: STICKER_MIME_BY_EXT[ext] || 'image/webp' }
+      }),
+      limits: { maxBytes: STICKER_MAX_BYTES, maxCount: STICKER_MAX_COUNT },
+      builtinName: builtin.name,
+    }
+  }
+
+  /* ---------------- 聊天区背景（用户 2026-11-25 点单） ----------------
+   *
+   * 只铺聊天区，不铺整页：整页铺满之后顶栏、工作台、输入框全都失去边界，
+   * 文字压在花纹上没人看得清。所以这里只管「画什么」，由 client.js 把
+   * 它贴在 .wilbot-conv 底下。
+   *
+   * 和头像同一个套路：**像素单独存文件，元信息才进 json**。
+   * 壁纸动辄几 MB，塞进 state.json 会让每次读会话登记都去解析它。
+   *
+   * 预设是纯 CSS 画的（见 client.js 的 [data-preset] 规则），Host 只存 id；
+   * 用户自己传的图才落到 backdrop/ 目录。两者互斥：有自定义图就用图，
+   * 没图才用预设。
+   */
+  const backdropDir = join(dataDir, 'backdrop')
+  const backdropFile = join(backdropDir, 'backdrop.img')
+  const backdropMeta = join(backdropDir, 'backdrop.json')
+  // 壁纸比头像大得多（手机拍一张就 3~5MB），但也不能没边：8MB 之外的先让用户压一下。
+  const BACKDROP_MAX_BYTES = 8 * 1024 * 1024
+  const BACKDROP_PRESETS = new Set(['none', 'aurora', 'dusk', 'grain'])
+  /*
+   * 遮罩浓度（2026-11-25 第二轮改动）。
+   *
+   * 原来是 soft / mid / strong 三档，用户 m17062 明确要「设置成滑块」——
+   * 三档没法微调，他觉得浓的那档偏黑、淡的那档又不够。
+   * 现在存 0~1 的浮点数，前端滑块直接映射。
+   *
+   * 三个旧字符串保留成别名：老存档里就是 'mid' 这种字符串，
+   * 直接 Number('mid') 会变成 NaN，读出来就成了 0（完全透明、字全糊）。
+   */
+  const BACKDROP_OPACITY_DEFAULT = 0.72
+  const BACKDROP_OPACITY_ALIASES = { soft: 0.55, mid: 0.72, strong: 0.86 }
+
+  /** 把各种历史写法统一成 0~1 的浮点数；认不出来回 null（调用方决定是默认还是 400）。 */
+  function normBackdropOpacity(raw) {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return Math.min(1, Math.max(0, raw))
+    const s = String(raw === undefined || raw === null ? '' : raw).trim()
+    if (s === '') return null
+    if (Object.prototype.hasOwnProperty.call(BACKDROP_OPACITY_ALIASES, s)) return BACKDROP_OPACITY_ALIASES[s]
+    const n = Number(s)
+    return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null
+  }
+
+  /** 背景当前状态（不含像素）。没设置过就回默认：无预设、中等遮罩、无自定义图。 */
+  function readBackdrop() {
+    let saved = null
+    try {
+      saved = JSON.parse(readFileSync(backdropMeta, 'utf8'))
+    } catch {
+      saved = null
+    }
+    if (!saved || typeof saved !== 'object') {
+      return { preset: 'none', opacity: BACKDROP_OPACITY_DEFAULT, custom: null }
+    }
+    const preset = BACKDROP_PRESETS.has(String(saved.preset)) ? String(saved.preset) : 'none'
+    // 老存档存的是 'mid' 这类字符串，normBackdropOpacity 负责换算成 0.72。
+    const normOpacity = normBackdropOpacity(saved.opacity)
+    const opacity = normOpacity === null ? BACKDROP_OPACITY_DEFAULT : normOpacity
+    // 元信息说有图但文件没了（手工删过 / 写一半断电）→ 当作没图，别让前端挂个 404 的 img。
+    const hasImage = !!saved.mime && existsSync(backdropFile)
+    return {
+      preset,
+      opacity,
+      custom: hasImage
+        ? { mime: String(saved.mime), bytes: Number(saved.bytes) || 0, updatedAt: Number(saved.updatedAt) || 0 }
+        : null,
+    }
+  }
+
+  /** 只写元信息（合并写）。自定义图的字节由 POST /backdrop 单独落。 */
+  function writeBackdropMeta(patch) {
+    const cur = readBackdrop()
+    const next = {
+      preset: patch && patch.preset !== undefined ? patch.preset : cur.preset,
+      opacity: patch && patch.opacity !== undefined ? patch.opacity : cur.opacity,
+      mime: patch && patch.mime !== undefined ? patch.mime : (cur.custom && cur.custom.mime) || '',
+      bytes: patch && patch.bytes !== undefined ? patch.bytes : (cur.custom && cur.custom.bytes) || 0,
+      updatedAt: patch && patch.updatedAt !== undefined ? patch.updatedAt : (cur.custom && cur.custom.updatedAt) || 0,
+    }
+    mkdirSync(backdropDir, { recursive: true })
+    writeJsonFile(backdropMeta, next)
+    return readBackdrop()
   }
 
   /* ---------------- 通道状态（阶段 0 起就有） ---------------- */
@@ -1666,6 +1915,64 @@ export function apply(ctx, config) {
   }
 
   /**
+   * 这台机器上装了哪个记忆插件、它给了哪些记忆工具。
+   *
+   * 为什么必须查：下面那 5 条记忆纪律写着「当场用 memory_remember 记下来」。
+   * 没装记忆插件的机器上，模型会去调一个不存在的工具 —— 要么报未知工具，
+   * 要么更糟：嘴上应一句「记住了」，实际什么都没发生，用户以为有记忆。
+   * （2026-11-28 用户问「别人下载了要是没装记忆插件怎么办」时发现这个坑。）
+   *
+   * 为什么不能只认 memory_remember：生态里有几十个 DSH 记忆插件，取名完全不统一。
+   * 实测（2026-11-28 扒了 npm 上 10 个）：
+   *   dsh-prime-memory      → memory_add / memory_write / memory_search / memory_update
+   *   dsh-longterm-memory   → memory_save / memory_get / memory_search / memory_forget
+   *   @zzerx/dsh-plugin-memory → memory_save / memory_search / memory_list / memory_update
+   *   dsh-memory-memkit     → memory_write / memory_recall / memory_forget
+   *   dsh-soul-md           → memory_append / memory_read / memory_rewrite
+   *   @tr1v3r/dsh-ltm       → memory_write / memory_search / memory_update
+   *   dsh-fish-memory       → **remember**（连 memory_ 前缀都没有）
+   * 所以这里按「能力」探测：写 / 查 / 改 各给一串候选名，谁在就用谁。
+   * 用户 2026-11-28 的原话：「就是咱的插件检测到有其他记忆插件，也可以使用记忆」。
+   *
+   * 为什么查**全局视图**：`view(undefined)` 不带任何会话 scope，回答的是
+   * 「这个 DSH 装了什么」这个实例级问题。近况缓存（digestCache）本来就是
+   * 全实例共用的，判据必须也是实例级的 —— 否则不同会话会读到别的会话
+   * 按自己情况算出来的缓存。
+   *
+   * 60 秒缓存：装/卸插件不用重启，一分钟内自然跟上。
+   */
+  // 写：新增一条记忆。remember 是 dsh-fish-memory 的取名（没有 memory_ 前缀）。
+  const MEMORY_WRITE_TOOLS = ['memory_remember', 'memory_save', 'memory_write', 'memory_add', 'memory_append', 'remember']
+  // 查：检索已有记忆。recall 是 dsh-memory-memkit 的取名。
+  const MEMORY_SEARCH_TOOLS = ['memory_search', 'memory_recall', 'memory_query', 'memory_list', 'recall']
+  // 改：就地更新一条。有的插件只给 memory_append / memory_rewrite 这种"追加式覆盖"。
+  const MEMORY_UPDATE_TOOLS = ['memory_update', 'memory_edit', 'memory_rewrite', 'memory_update_section', 'memory_merge']
+  const MEMORY_TOOL_TTL_MS = 60 * 1000
+  const memoryToolCache = { at: 0, caps: null }
+  const memoryTools = () => {
+    if (memoryToolCache.caps && Date.now() - memoryToolCache.at < MEMORY_TOOL_TTL_MS) return memoryToolCache.caps
+    const known = []
+    try {
+      const svc = lookup(ctx, 'tools')
+      const view = svc && typeof svc.view === 'function' ? svc.view(undefined) : null
+      const set = view && view.knownNames
+      if (set && typeof set.forEach === 'function') set.forEach((n) => known.push(String(n)))
+    } catch {}
+    const has = (n) => known.includes(n)
+    const pick = (list) => list.find(has) || ''
+    memoryToolCache.caps = {
+      names: known.filter((n) => /^memory_/.test(n) || n === 'memory' || n === 'remember' || n === 'recall').sort(),
+      write: pick(MEMORY_WRITE_TOOLS),
+      search: pick(MEMORY_SEARCH_TOOLS),
+      update: pick(MEMORY_UPDATE_TOOLS),
+    }
+    memoryToolCache.at = Date.now()
+    return memoryToolCache.caps
+  }
+  const memoryToolNames = () => memoryTools().names
+  const hasMemoryTools = () => memoryTools().names.length > 0
+
+  /**
    * 记忆纪律：告诉她在什么时候该自己动手记（用户 2026-11-20 点单的第一件）。
    *
    * 为什么不是写在人格里：人格是用户可编辑的（面板上能改、能恢复默认），
@@ -1681,14 +1988,31 @@ export function apply(ctx, config) {
   const memoryRulesOn = () => cfg.memoryHabits !== false
   const buildMemoryPart = () => {
     if (!memoryRulesOn()) return []
-    return [
-      '■ 记忆纪律（自己动手，别等人提醒）：',
-      '- 对方说了偏好、习惯、决定、答应过的事、重要的设备/环境事实 → 当场用 memory_remember 记下来，别只在嘴上应一句。',
-      '- 发现记忆里那条已经过时或和刚说的话冲突 → 用 memory_update 改掉旧的（找不到 id 就先 memory_search），不要让两条并存。',
-      '- 不记流水账：不记「今天聊了天」这类一次性内容；一条只讲一件事，一句话写完。',
-      '- 记之前先 memory_search 查重，重复的用 update 而不是 remember。',
-      '- 每轮最多记 1~2 条。记完不要在回复里汇报「我已经记下来了」。',
-    ]
+    // 没装记忆插件：一句「用 memory_remember 记下来」都别给 —— 那是做不到的指令。
+    // 但也不能什么都不说：得让她知道「我现在没有记忆」，别顺嘴答应「我记住了」。
+    if (!hasMemoryTools()) {
+      return [
+        '■ 记忆：这台机器没装记忆插件（找不到任何记忆类工具）。',
+        '- 你**没有**跨会话记忆：不要答应「我记住了」「下次还找得到」，也不要假装记得以前聊过什么。',
+        '- 对方要是问起或希望你记住，就直说：装一个记忆插件（比如 meow-memory）之后我才能真的记。',
+      ]
+    }
+    // 装了，但叫什么名字因插件而异 —— 把探测到的真实工具名写进指令。
+    // 为什么值得这么麻烦：写死 memory_remember 的话，装了 dsh-fish-memory（工具叫 remember）
+    // 或 dsh-prime-memory（工具叫 memory_write）的人，会看到一句「用 memory_remember 记下来」，
+    // 调过去就是 unknown tool。这种错模型不会自己纠正，它会换着名字瞎试或干脆放弃。
+    const caps = memoryTools()
+    const w = caps.write || ''
+    const s = caps.search || ''
+    const u = caps.update || ''
+    const lines = ['■ 记忆纪律（自己动手，别等人提醒）：']
+    if (w) lines.push(`- 对方说了偏好、习惯、决定、答应过的事、重要的设备/环境事实 → 当场用 ${w} 记下来，别只在嘴上应一句。`)
+    if (u && s) lines.push(`- 发现记忆里那条已经过时或和刚说的话冲突 → 先 ${s} 找到它，再用 ${u} 改掉旧的，不要让两条并存。`)
+    else if (u) lines.push(`- 发现记忆里那条已经过时或和刚说的话冲突 → 用 ${u} 改掉旧的，不要让两条并存。`)
+    lines.push('- 不记流水账：不记「今天聊了天」这类一次性内容；一条只讲一件事，一句话写完。')
+    if (s && w) lines.push(`- 记之前先 ${s} 查重，重复的就更新那条，不要再 ${w} 一遍。`)
+    lines.push('- 每轮最多记 1~2 条。记完不要在回复里汇报「我已经记下来了」。')
+    return lines
   }
 
   /**
@@ -3610,6 +3934,18 @@ export function apply(ctx, config) {
           },
           // 每日蒸馏自查：今天蒸过没、攒了几天、最近一天是哪天。
           daily: daily.status(),
+          // 记忆自查：这台机器有没有记忆插件（决定近况里注入哪一版「记忆」段）。
+          // 2026-11-28 加：用户问「别人下载了要是没装记忆插件怎么办」，靠这个一眼看出来。
+          memory: {
+            tools: memoryToolNames(),
+            has: hasMemoryTools(),
+            // 用户 2026-11-28：「检测到有其他记忆插件，也可以使用记忆」。
+            // 所以这里报的不是"有没有记忆插件"，而是"没指定名字时我会叫哪个工具"。
+            caps: memoryTools().write || '',
+            note: hasMemoryTools()
+              ? `有记忆插件（写=${memoryTools().write || '无'} 查=${memoryTools().search || '无'} 改=${memoryTools().update || '无'}），近况里会按真实工具名给纪律`
+              : '没有记忆插件，近况里只会告诉她「你现在没有跨会话记忆，别乱答应」',
+          },
         },
       })
     }
@@ -4115,7 +4451,7 @@ export function apply(ctx, config) {
         ok: true,
         // bootstrap 让面板能显示「首次装好时自动建了什么」（工作目录 / 记忆联接）。
         // 用户装完就该看得见系统替他做了什么，而不是只有一句「能用」。
-        data: { ...readSession(), home: resolveHome(), avatars: readAvatars(), bootstrap: bootstrapReport },
+        data: { ...readSession(), home: resolveHome(), avatars: readAvatars(), backdrop: readBackdrop(), bootstrap: bootstrapReport },
       })
     }
 
@@ -4229,6 +4565,266 @@ export function apply(ctx, config) {
 
     if (path === '/home' && method === 'GET') {
       return sendJson(res, 200, { ok: true, data: { home: resolveHome() } })
+    }
+
+    /* ---- 表情包图库（用户 2026-11-28 点单） ---- */
+
+    if (path === '/stickers' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, data: readStickers() })
+    }
+
+    /**
+     * 导入一张图到「我的」。
+     *
+     * body: `{ dataUrl: 'data:image/png;base64,...', name?: '猫猫搓手' }`
+     *
+     * 四道闸和头像一模一样：格式白名单 / 64B~2MB / 数量上限 / id 自己生成。
+     * 顺序：先写图，再写索引 —— 反过来的话中途失败会留下「索引里有、图没有」，
+     * 而 readMineIndex 会把这种条目直接滤掉，等于白占一个位置。
+     */
+    if (path === '/stickers' && method === 'POST') {
+      // 必须放宽到 4MB：2MB 图 base64 后约 2.7MB，默认 256KB 闸会把 body 静默丢成 {}。
+      const body = await readJsonBody(req, 4 * 1024 * 1024)
+      if (Number(body?.__probe) === 1) {
+        // 只读探针：让 Host 立刻回一份当前索引，用来确认 json 没写坏。
+        return sendJson(res, 200, { ok: true, data: readStickers() })
+      }
+      const raw = String(body?.dataUrl || '')
+      const m = /^data:([a-z]+\/[a-z0-9.+-]+);base64,/i.exec(raw)
+      if (!m) {
+        return sendJson(res, 400, { ok: false, why: '图的数据格式不对（要 data:image/...;base64,xxx）' })
+      }
+      const mime = m[1].toLowerCase()
+      const ext = STICKER_MIME[mime]
+      if (!ext) {
+        return sendJson(res, 400, { ok: false, why: `这个格式不支持：${mime}（只收 png / jpeg / webp / gif）` })
+      }
+      let buf
+      try {
+        buf = Buffer.from(raw.slice(m[0].length), 'base64')
+      } catch {
+        return sendJson(res, 400, { ok: false, why: 'base64 解码失败，图可能传坏了' })
+      }
+      if (!buf || buf.length < 64) {
+        return sendJson(res, 400, { ok: false, why: '这张图太小了（几乎没内容），换一张吧' })
+      }
+      if (buf.length > STICKER_MAX_BYTES) {
+        const mb = (n) => (n / 1024 / 1024).toFixed(1)
+        return sendJson(res, 400, {
+          ok: false,
+          why: `这张图 ${mb(buf.length)}MB，超过 ${mb(STICKER_MAX_BYTES)}MB 上限。先压小一点再传。`,
+        })
+      }
+      const index = readMineIndex()
+      if (index.items.length >= STICKER_MAX_COUNT) {
+        return sendJson(res, 400, { ok: false, why: `最多存 ${STICKER_MAX_COUNT} 张，先删几张再导` })
+      }
+      // id 自己生成，不接受前端传 —— 前端给的 id 无法校验来源，等于开了个任意文件名口子。
+      const id = `stk-${randomBytes(4).toString('hex').slice(0, 6)}`
+      const file = `${id}.${ext}`
+      try {
+        mkdirSync(stickerDir, { recursive: true })
+        writeFileSync(join(stickerDir, file), buf)
+        index.items.push({
+          id,
+          file,
+          name: String(body?.name || '').trim().slice(0, 40),
+          addedAt: Date.now(),
+        })
+        writeMineIndex(index.items)
+      } catch (e) {
+        return sendJson(res, 500, { ok: false, why: `存图失败：${String(e?.message || e)}` })
+      }
+      return sendJson(res, 200, { ok: true, data: readStickers() })
+    }
+
+    if (path === '/stickers' && method === 'DELETE') {
+      const id = String(new URL(String(req.url || ''), 'http://127.0.0.1').searchParams.get('id') || '')
+      if (!/^stk-[a-z0-9]{6}$/.test(id)) {
+        return sendJson(res, 400, { ok: false, why: '这张表情的编号不对' })
+      }
+      const index = readMineIndex()
+      const hit = index.items.find((it) => it.id === id)
+      if (!hit) return sendJson(res, 404, { ok: false, why: '没有这张表情（可能已经删了）' })
+      try {
+        const target = join(stickerDir, hit.file)
+        // 双保险：索引里的 file 已经过正则校验，这里再确认解析结果还在目录内。
+        if (resolve(target).startsWith(resolve(stickerDir) + sep) && existsSync(target)) unlinkSync(target)
+      } catch {}
+      writeMineIndex(index.items.filter((it) => it.id !== id))
+      return sendJson(res, 200, { ok: true, data: readStickers() })
+    }
+
+    /**
+     * 取表情像素。两种入口，各自独立做路径校验：
+     *   · `?id=stk-xxxxxx`  → 我的（按索引查文件名，不拼前端给的字符串）
+     *   · `?builtin=xxx.png` → 内置（文件名必须过正则，且 resolve 后还在内置目录里）
+     *
+     * 和头像一样走 <img> 直连，不内联 base64：表情网格一次要渲 30+ 张，
+     * 内联会把 /session 的 JSON 撑到几 MB。
+     */
+    if (path === '/stickers/raw' && method === 'GET') {
+      const params = new URL(String(req.url || ''), 'http://127.0.0.1').searchParams
+      const id = String(params.get('id') || '')
+      const builtin = String(params.get('builtin') || '')
+      let full = ''
+      let mime = ''
+      if (id) {
+        if (!/^stk-[a-z0-9]{6}$/.test(id)) return sendJson(res, 400, { ok: false, why: 'id 不对' })
+        const hit = readMineIndex().items.find((it) => it.id === id)
+        if (!hit) return sendJson(res, 404, { ok: false, why: '没有这张表情' })
+        full = join(stickerDir, hit.file)
+        const ext = (hit.file.split('.').pop() || '').toLowerCase()
+        mime = STICKER_MIME_BY_EXT[ext] || 'image/webp'
+      } else if (builtin) {
+        if (!/^[a-z0-9][a-z0-9._-]*\.(png|jpg|jpeg|webp|gif)$/i.test(builtin)) {
+          return sendJson(res, 400, { ok: false, why: '文件名不对' })
+        }
+        const target = join(builtinStickerDir, builtin)
+        if (!resolve(target).startsWith(resolve(builtinStickerDir) + sep)) {
+          return sendJson(res, 400, { ok: false, why: '文件名不对' })
+        }
+        full = target
+        const ext = (builtin.split('.').pop() || '').toLowerCase()
+        mime = STICKER_MIME_BY_EXT[ext] || 'image/webp'
+      } else {
+        return sendJson(res, 400, { ok: false, why: '要给 id 或 builtin' })
+      }
+      if (!existsSync(full)) return sendJson(res, 404, { ok: false, why: '图文件不在了' })
+      let buf
+      try {
+        buf = readFileSync(full)
+      } catch {
+        return sendJson(res, 404, { ok: false, why: '图读不出来' })
+      }
+      res.writeHead(200, {
+        'content-type': mime,
+        // 内置图随插件包发布，内容不会变 → 可以长缓存；
+        // 我的图 id 是随机生成的、删了不会复用，也能长缓存。
+        'cache-control': 'private, max-age=31536000, immutable',
+        'content-length': buf.length,
+      })
+      res.end(buf)
+      return undefined
+    }
+
+    /* ---- 聊天区背景（用户 2026-11-25 点单） ---- */
+
+    if (path === '/backdrop' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, data: { backdrop: readBackdrop() } })
+    }
+
+    // 改预设 / 改遮罩浓度。只动元信息，不碰自定义图的字节。
+    if (path === '/backdrop' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const patch = {}
+      if (body && body.preset !== undefined) {
+        const preset = String(body.preset || '').trim()
+        if (!BACKDROP_PRESETS.has(preset)) {
+          return sendJson(res, 400, { ok: false, why: `不认识的预设：${preset || '（空）'}（只支持 ${[...BACKDROP_PRESETS].join(' / ')}）` })
+        }
+        patch.preset = preset
+      }
+      if (body && body.opacity !== undefined) {
+        const opacity = normBackdropOpacity(body.opacity)
+        if (opacity === null) {
+          return sendJson(res, 400, { ok: false, why: `不认识的遮罩浓度：${String(body.opacity)}（0~1 之间的小数，或 soft / mid / strong）` })
+        }
+        patch.opacity = opacity
+      }
+      if (patch.preset === undefined && patch.opacity === undefined) {
+        return sendJson(res, 400, { ok: false, why: '没有要改的（preset 或 opacity）' })
+      }
+      // 选预设 = 不要自定义图了。两套并存会让人分不清「为什么我选的渐变没出现」。
+      if (patch.preset !== undefined && patch.preset !== 'none') {
+        try {
+          if (existsSync(backdropFile)) unlinkSync(backdropFile)
+        } catch {}
+        patch.mime = ''
+        patch.bytes = 0
+        patch.updatedAt = 0
+      }
+      try {
+        return sendJson(res, 200, { ok: true, data: { backdrop: writeBackdropMeta(patch) } })
+      } catch (e) {
+        return sendJson(res, 500, { ok: false, why: `存设置失败：${String(e?.message || e)}` })
+      }
+    }
+
+    // 传自定义图。闸门照头像那套：MIME 白名单 + 大小上限 + base64 必须能解。
+    if (path === '/backdrop/image' && method === 'POST') {
+      // 8MB 图 base64 后约 10.7MB，给 16MB 余量。
+      const body = await readJsonBody(req, 16 * 1024 * 1024)
+      const raw = String(body?.dataUrl || '')
+      const m = /^data:([a-z]+\/[a-z0-9.+-]+);base64,/i.exec(raw)
+      if (!m) {
+        return sendJson(res, 400, { ok: false, why: '图的数据格式不对（要 data:image/...;base64,xxx）' })
+      }
+      const mime = m[1].toLowerCase()
+      if (!AVATAR_MIME[mime]) {
+        return sendJson(res, 400, { ok: false, why: `这个格式不支持：${mime}（只收 png / jpeg / webp / gif）` })
+      }
+      let buf
+      try {
+        buf = Buffer.from(raw.slice(m[0].length), 'base64')
+      } catch {
+        return sendJson(res, 400, { ok: false, why: 'base64 解码失败，图可能传坏了' })
+      }
+      if (!buf || buf.length < 64) {
+        return sendJson(res, 400, { ok: false, why: '这张图太小了（几乎没内容），换一张吧' })
+      }
+      if (buf.length > BACKDROP_MAX_BYTES) {
+        const mb = (n) => (n / 1024 / 1024).toFixed(1)
+        return sendJson(res, 400, {
+          ok: false,
+          why: `这张图 ${mb(buf.length)}MB，超过 ${mb(BACKDROP_MAX_BYTES)}MB 上限。先压小一点再传。`,
+        })
+      }
+      try {
+        mkdirSync(backdropDir, { recursive: true })
+        // 先写字节再写元信息：反过来中途失败会留下「有元信息没图」，前端挂个 404 的 img。
+        writeFileSync(backdropFile, buf)
+        const next = writeBackdropMeta({ mime, bytes: buf.length, updatedAt: Date.now() })
+        return sendJson(res, 200, { ok: true, data: { backdrop: next } })
+      } catch (e) {
+        return sendJson(res, 500, { ok: false, why: `存图失败：${String(e?.message || e)}` })
+      }
+    }
+
+    // 删自定义图（退回纯预设/纯色）。
+    if (path === '/backdrop/image' && method === 'DELETE') {
+      try {
+        if (existsSync(backdropFile)) unlinkSync(backdropFile)
+      } catch {}
+      try {
+        return sendJson(res, 200, { ok: true, data: { backdrop: writeBackdropMeta({ mime: '', bytes: 0, updatedAt: 0 }) } })
+      } catch (e) {
+        return sendJson(res, 500, { ok: false, why: `清图失败：${String(e?.message || e)}` })
+      }
+    }
+
+    /**
+     * 取壁纸像素。
+     *
+     * 和 /avatar/raw 同理：走 <img>/CSS background url 直连，不内联 base64
+     * （几 MB 的图跟着 /session 每轮传一遍是灾难）。`v` 破缓存。
+     */
+    if (path === '/backdrop/raw' && method === 'GET') {
+      const cur = readBackdrop()
+      if (!cur.custom) return sendJson(res, 404, { ok: false, why: '还没设置背景图' })
+      let buf
+      try {
+        buf = readFileSync(backdropFile)
+      } catch {
+        return sendJson(res, 404, { ok: false, why: '背景图文件读不出来' })
+      }
+      res.writeHead(200, {
+        'content-type': cur.custom.mime || 'image/png',
+        'cache-control': 'private, max-age=31536000, immutable',
+        'content-length': buf.length,
+      })
+      res.end(buf)
+      return undefined
     }
 
     if (path === '/session/main' && method === 'POST') {
@@ -4523,6 +5119,10 @@ export function apply(ctx, config) {
           handler: async (req, res) => {
             const blocked = sameOriginBlocked(req)
             if (blocked) return sendJson(res, 403, { ok: false, why: blocked })
+
+            // 五道闸只判「从哪来」，这里再判「是不是这个 DSH 的登录用户」。
+            const denied = connectionBlocked(ctx, req)
+            if (denied) return sendJson(res, denied.code, { ok: false, why: denied.why })
 
             let url
             try {

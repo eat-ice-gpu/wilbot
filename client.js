@@ -73,6 +73,8 @@ WILBOT_MODULE_LOADER.load({
   height: 100%;
   min-height: 0;
   overflow: hidden;
+  /* 背景图/遮罩现在是页面级的两个伪元素，必须有个定位祖先（2026-11-25 改）。 */
+  position: relative;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
   font-size: var(--dsh-content-font-size, 14px);
@@ -191,6 +193,20 @@ WILBOT_MODULE_LOADER.load({
   word-break: break-all;
 }
 .wilbot-kv dd[data-ok='false'] { color: var(--dsw-alias-state-warn-primary); }
+
+/* ---------- 背景设置（工作台面板里的「背景」块） ---------- */
+/* 和头像行同构（预览/说明在左、按钮在右），但**故意不复用 .wilbot-avatar-row**：
+   那个 class 是「头像两行」的标记，冒烟按它数行数，混用会让断言数成 3 行。
+   2026-11-25 实际踩过一次（结果 52 通过 / 1 失败）。 */
+.wilbot-backdrop-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 2px 0;
+  flex-wrap: wrap;
+}
+.wilbot-backdrop-row .wilbot-avatar-meta { flex: 1 1 100%; }
+.wilbot-backdrop-row .wilbot-avatar-acts { flex-direction: row; gap: 8px; margin-left: auto; }
 
 /* ---------- 头像设置（工作台面板里的「头像」块） ---------- */
 /* 一行 = 预览 + 名字/状态 + 右侧按钮组。高度跟 34px 头像对齐。 */
@@ -432,6 +448,149 @@ WILBOT_MODULE_LOADER.load({
   flex-direction: column;
 }
 .wilbot-conv { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; position: relative; }
+
+/* ---------- 整页背景（用户 2026-11-25 点单，两轮改过） ----------
+   第一轮只铺 .wilbot-conv，结果顶栏、顶栏下面那条「当前话题」条、底部输入区
+   都还是纯色，看起来像三块补丁。用户 m17062「背景范围我希望设置大一点，
+   第一张图范围都可以覆盖」→ 改成铺整个 .wilbot-page。
+
+   实现还是三层叠放：
+      .wilbot-page[data-backdrop]::before  → 图（或纯 CSS 预设）
+      .wilbot-page[data-backdrop]::after   → 遮罩（保证字能看清）
+      直接子元素（顶栏/聊天区/工作台）提升 z-index 1 浮在两层之上
+
+   遮罩颜色必须用 --dsw-alias-bg-base，不能写死 #fff/#000：
+   写死之后换浅色主题，深色遮罩会把整个页面糊成一块脏印子。
+   遮罩浓度由 --wilbot-backdrop-mask 传进来（滑块给 0~1 的浮点数）。 */
+.wilbot-page[data-backdrop]::before,
+.wilbot-page[data-backdrop]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.wilbot-page[data-backdrop]::before {
+  z-index: 0;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+.wilbot-page[data-backdrop]::after {
+  z-index: 0;
+  background: var(--dsw-alias-bg-base);
+  opacity: var(--wilbot-backdrop-mask, 0.72);
+}
+/* 自定义图 */
+.wilbot-page[data-backdrop='image']::before {
+  background-image: var(--wilbot-backdrop-url);
+}
+
+/* 四个内置预设：纯 CSS 画的，不增加包体、不联网、不依赖任何图床。 */
+.wilbot-page[data-backdrop='preset'][data-preset='aurora']::before {
+  background:
+    radial-gradient(120% 80% at 20% 0%, #7dd3fc 0%, transparent 60%),
+    radial-gradient(110% 90% at 85% 15%, #a78bfa 0%, transparent 62%),
+    radial-gradient(120% 100% at 50% 100%, #34d399 0%, transparent 60%),
+    linear-gradient(160deg, #0f172a, #1e293b);
+}
+.wilbot-page[data-backdrop='preset'][data-preset='dusk']::before {
+  background:
+    radial-gradient(100% 70% at 15% 10%, #fb923c 0%, transparent 58%),
+    radial-gradient(120% 90% at 85% 20%, #f472b6 0%, transparent 60%),
+    linear-gradient(180deg, #fde68a 0%, #fca5a5 45%, #7c3aed 100%);
+}
+.wilbot-page[data-backdrop='preset'][data-preset='grain']::before {
+  background-color: #202124;
+  background-image:
+    repeating-linear-gradient(45deg, rgb(255 255 255 / 0.035) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(-45deg, rgb(0 0 0 / 0.05) 0 1px, transparent 1px 4px),
+    radial-gradient(120% 100% at 30% 0%, rgb(148 163 184 / 0.28) 0%, transparent 65%);
+}
+
+/* 背景之上的一切内容都要浮起来，否则会被两层伪元素盖住、点都点不到。 */
+.wilbot-page[data-backdrop] > * { position: relative; z-index: 1; }
+
+/* 顶栏 / 输入区原来是纯色底，铺了背景之后要撤掉，否则会切出两道硬边。 */
+.wilbot-page[data-backdrop] .wilbot-head,
+.wilbot-page[data-backdrop] .wilbot-composer,
+.wilbot-page[data-backdrop] .wilbot-bench { background: transparent; }
+
+/* 壁纸下气泡要更实一点：助手气泡平时是 72% 透明混合底，花纹会从长回复里透出来。
+   提到 88% 之后既有层次又不糊字（见 .wilbot-msg[data-role='assistant'] 那段注释）。 */
+.wilbot-page[data-backdrop] .wilbot-msg[data-role='assistant'] .wilbot-bubble {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent);
+}
+/* 输入框本体保持不透明：压在壁纸上的一条半透明输入区读不清内容。
+   （注意只让 .wilbot-composer-inner 保持底色，外层 .wilbot-composer 已经透明了） */
+.wilbot-page[data-backdrop] .wilbot-composer-inner { background: var(--dsw-alias-bg-layer-1); }
+
+/* 窄屏（<=760px）关掉所有背景：手机上大图 + 遮罩会明显掉帧，
+   而且屏幕小、本来就没有“氛围”可讲。 */
+@media (max-width: 760px) {
+  .wilbot-page[data-backdrop]::before,
+  .wilbot-page[data-backdrop]::after { display: none; }
+  .wilbot-page[data-backdrop] .wilbot-msg[data-role='assistant'] .wilbot-bubble {
+    background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 72%, transparent);
+  }
+  .wilbot-page[data-backdrop] .wilbot-head,
+  .wilbot-page[data-backdrop] .wilbot-composer,
+  .wilbot-page[data-backdrop] .wilbot-bench {
+    background: var(--dsw-alias-bg-base);
+  }
+  .wilbot-page[data-backdrop] .wilbot-bench { background: var(--dsw-alias-bg-layer-1); }
+}
+
+/* ---------- 背景设置（工作台“外观”小节） ---------- */
+.wilbot-bd-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.wilbot-bd-chip {
+  appearance: none;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.wilbot-bd-chip:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.wilbot-bd-chip[aria-pressed='true'] {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent);
+}
+/* 预设的小色卡：让人不用点开就知道长什么样。 */
+.wilbot-bd-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  margin-right: 5px;
+  vertical-align: -2px;
+  border: 1px solid var(--dsw-alias-border-l1);
+}
+.wilbot-bd-swatch[data-preset='aurora'] { background: linear-gradient(160deg, #7dd3fc, #a78bfa 55%, #34d399); }
+.wilbot-bd-swatch[data-preset='dusk'] { background: linear-gradient(180deg, #fde68a, #fb923c 45%, #7c3aed); }
+.wilbot-bd-swatch[data-preset='grain'] { background: repeating-linear-gradient(45deg, #3f3f46 0 3px, #27272a 3px 6px); }
+.wilbot-bd-note { font-size: 10.5px; color: var(--dsw-alias-label-tertiary); margin-top: 2px; }
+/* 遮罩浓度滑块（2026-11-25 第二轮：用户要把三档按钮改成滑块） */
+.wilbot-bd-label { font-size: 11.5px; color: var(--dsw-alias-label-secondary); flex: none; }
+.wilbot-bd-range {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 16px;
+  accent-color: var(--dsw-alias-brand-primary);
+  cursor: pointer;
+}
+.wilbot-bd-range:disabled { opacity: 0.4; cursor: default; }
+.wilbot-bd-pct {
+  flex: none;
+  min-width: 32px;
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+}
 
 /* 窄屏抽屉遮罩。宽屏上根本不渲染出可见效果 —— 默认 display:none，
    只有 <=760px 那个断点里才铺开（见文件末尾的窄屏段）。 */
@@ -904,6 +1063,19 @@ WILBOT_MODULE_LOADER.load({
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 1px;
 }
+/* 工具条图标（2026-11-27）：前两个是内联 SVG（stroke: currentColor，自动跟按钮变色），
+   第三个是用户指定的位图小脸。都按 15px 摆平，SVG 要 display:block 否则基线会把图标顶高。 */
+.wilbot-tool svg { width: 15px; height: 15px; display: block; }
+.wilbot-tool-face {
+  width: 18px;
+  height: 18px;
+  display: block;
+  border-radius: 50%;
+  object-fit: cover;
+  /* 位图不跟 currentColor，禁用时靠这层灰度补一点视觉反馈 */
+  transition: filter var(--wilbot-dur-fast) var(--wilbot-ease);
+}
+.wilbot-tool:disabled .wilbot-tool-face { filter: grayscale(1); }
 
 /* 表情面板：往上弹（输入框在底部，往下弹会出屏）。 */
 .wilbot-emoji {
@@ -943,6 +1115,124 @@ WILBOT_MODULE_LOADER.load({
   cursor: pointer;
 }
 .wilbot-emoji-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
+
+/* 表情面板顶部的两个页签（2026-11-28：表情包和一排 emoji 放同一个浮层里，
+   不另开一个按钮 —— 工具条已经三个了，再加会让输入行更挤）。 */
+.wilbot-emoji-tabs {
+  display: flex;
+  gap: 4px;
+  margin: -2px 0 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--dsw-alias-border-l3);
+}
+.wilbot-emoji-tab {
+  appearance: none;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.wilbot-emoji-tab[data-active='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.wilbot-emoji-tab-count {
+  margin-left: 4px;
+  font-size: 10px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 表情包网格：3 列，格子是方的。内置与「我的」拼在同一张网里，
+   只有「我的」那张在悬停时冒出删除按钮。 */
+.wilbot-stk-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.wilbot-stk {
+  position: relative;
+  appearance: none;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  cursor: pointer;
+}
+.wilbot-stk:hover { border-color: var(--dsw-alias-brand-primary); }
+.wilbot-stk:disabled { opacity: 0.5; cursor: default; }
+.wilbot-stk img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.wilbot-stk-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.55);
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  opacity: 0;
+}
+.wilbot-stk:hover .wilbot-stk-del { opacity: 1; }
+.wilbot-stk-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.wilbot-stk-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wilbot-stk-add {
+  flex: none;
+  appearance: none;
+  padding: 3px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.wilbot-stk-add:hover {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-primary);
+}
+.wilbot-stk-add:disabled { opacity: 0.4; cursor: default; }
+.wilbot-stk-drop {
+  border-radius: 8px;
+  outline: 2px dashed transparent;
+  outline-offset: 2px;
+}
+.wilbot-stk-drop[data-drag='true'] {
+  outline-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
+}
+.wilbot-emoji-msg {
+  margin: 6px 0 0;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wilbot-emoji-msg[data-kind='error'] { color: var(--dsw-alias-state-error-primary); }
 
 /* ---------- 待发附件条（输入框上方） ---------- */
 .wilbot-atts-bar {
@@ -1630,6 +1920,81 @@ WILBOT_MODULE_LOADER.load({
         h('rect', { x: 1.5, y: 2.5, width: 11, height: 9, rx: 1.5, stroke: 'currentColor', strokeWidth: '1.2' }),
         h('path', { d: 'M8.5 2.5v9', stroke: 'currentColor', strokeWidth: '1.2' }),
       )
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 输入框工具条图标（2026-11-27 用户要求换掉 emoji）                     */
+    /*                                                                    */
+    /* 原来三个按钮写的是 🖼 📄 😊 三个彩色 emoji：不同系统渲染成不同形状，   */
+    /* 跟界面其它自绘线条图标不是一个语汇。前两个换成线条图标（和上面这些   */
+    /* 同一个 stroke: currentColor 体系，悬停/禁用自动跟着变色）；第三个表情 */
+    /* 用户指定用他那张蓝色小人的脸，是彩色位图，只能内联成 data URL。       */
+    /* ------------------------------------------------------------------ */
+
+    // 相框 + 山 + 太阳（15px 下能一眼认出是「图片」，不画细节）
+    function ComposerImageIcon() {
+      return h(
+        'svg',
+        {
+          width: 15,
+          height: 15,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          'aria-hidden': 'true',
+          style: { display: 'block' },
+        },
+        h('rect', { x: 1.8, y: 2.8, width: 12.4, height: 10.4, rx: 2, stroke: 'currentColor', strokeWidth: '1.5' }),
+        h('circle', { cx: 5.6, cy: 6.5, r: 1.15, stroke: 'currentColor', strokeWidth: '1.3' }),
+        // 山：从左下往上一道折线，收在右边界里，避免描边溢出被裁
+        h('path', {
+          d: 'M2.9 11.9 6.3 8.8l2.4 2.1 2-1.8 2.4 2.2',
+          stroke: 'currentColor',
+          strokeWidth: '1.5',
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    // 纸页 + 右上折角 + 三条横线
+    function ComposerFileIcon() {
+      return h(
+        'svg',
+        {
+          width: 15,
+          height: 15,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          'aria-hidden': 'true',
+          style: { display: 'block' },
+        },
+        h('path', {
+          d: 'M9.3 2.2H5.2A1.7 1.7 0 0 0 3.5 3.9v8.2a1.7 1.7 0 0 0 1.7 1.7h5.6a1.7 1.7 0 0 0 1.7-1.7V5.9L9.3 2.2Z',
+          stroke: 'currentColor',
+          strokeWidth: '1.5',
+          strokeLinejoin: 'round',
+        }),
+        h('path', { d: 'M9.3 2.4v3.5h3.1', stroke: 'currentColor', strokeWidth: '1.5', strokeLinejoin: 'round' }),
+        h('path', { d: 'M5.7 8.7h4.6M5.7 11.1h3.1', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round' }),
+      )
+    }
+
+    // 用户那张「吃白饭的蓝色大肥鱼」只截了头部、裁成圆形、缩到 48px、量化到 128 色
+    // （原图 480x454 彩色插画，整张缩进 15px 只会是一团蓝，只有脸部还认得出）。
+    // 放在代码里内联是为了不走网络、不依赖插件目录可读；2908 字符 base64。
+    const EMOJI_FACE_SRC =
+      'data:image/png;base64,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'
+
+    // 表情按钮：圆形小脸。位图不像线条图标那样能跟 currentColor，所以悬停效果
+    // 只靠按钮自己的底色变化（.wilbot-tool:hover）。
+    function ComposerEmojiIcon() {
+      return h('img', {
+        src: EMOJI_FACE_SRC,
+        alt: '',
+        className: 'wilbot-tool-face',
+        'aria-hidden': 'true',
+        draggable: false,
+      })
     }
 
     /* ==================================================================== */
@@ -2728,6 +3093,237 @@ WILBOT_MODULE_LOADER.load({
     }
 
     /* ==================================================================== */
+    /* 聊天区背景设置（用户 2026-11-25 点单）                                 */
+    /* ==================================================================== */
+
+    /** 四个预设的人话名字。none 是「不要背景」。 */
+    const BACKDROP_PRESETS = [
+      { id: 'none', label: '无', hint: '保持现在的纯色底' },
+      { id: 'aurora', label: '极光', hint: '冷色渐变' },
+      { id: 'dusk', label: '黄昏', hint: '暖色渐变' },
+      { id: 'grain', label: '纸纹', hint: '深色细纹' },
+    ]
+
+    /*
+     * 遮罩浓度（2026-11-25 第二轮）：用户 m17062 明确要「设置成滑块」。
+     * 原来的三档按钮换成 0~100 的滑杆 —— 三档没法微调，他觉得浓的偏黑、淡的不够。
+     * 存的是 0~1 的小数（Host 侧 normBackdropOpacity 认这个）。
+     */
+    const BACKDROP_MASK_MIN = 0
+    const BACKDROP_MASK_MAX = 100
+    const BACKDROP_MASK_DEFAULT = 72
+
+    /** 0~1 的浮点 → 显示用的整数百分比；脏值回默认。 */
+    const maskPercent = (value) => {
+      const n = typeof value === 'number' ? value : Number(value)
+      if (!Number.isFinite(n)) return BACKDROP_MASK_DEFAULT
+      return Math.min(BACKDROP_MASK_MAX, Math.max(BACKDROP_MASK_MIN, Math.round(n * 100)))
+    }
+
+    /**
+     * 背景设置：选预设 / 传图 / 调遮罩浓度。
+     *
+     * 为什么分两个上行端点而不是一个：预设/浓度只是改元信息（小 JSON），
+     * 传图是几 MB 的 base64，两者的 body 上限差 4 倍，混在一起会让
+     * readJsonBody 的闸门只能取大的那个。
+     *
+     * 用户拍板「只铺聊天区」，所以这里没有任何「整页」选项。
+     */
+    function BackdropPicker({ value, onChange, onUpload, onRemove, busy }) {
+      const inputRef = useRef(null)
+      const [error, setError] = useState('')
+      const cur = value || { preset: 'none', opacity: 'mid', custom: null }
+      const hasImage = !!(cur.custom && cur.custom.updatedAt)
+      // 有自定义图时「预设」那排仍然可点 —— 点任意非 none 预设会顺手把图删掉
+      // （Host 侧就是这样实现的）。UI 上要说一句，否则用户以为点了没反应。
+      const mode = hasImage ? 'image' : cur.preset === 'none' ? 'none' : 'preset'
+
+      const pick = () => {
+        setError('')
+        if (inputRef.current && typeof inputRef.current.click === 'function') inputRef.current.click()
+      }
+
+      const submitFile = (file) => {
+        if (!file) return
+        if (!/^image\//.test(String(file.type || ''))) {
+          setError('这不是图片文件')
+          return
+        }
+        // Host 上限 8MB，前端先拦一次：等传上去再被拒，用户要白等一个来回
+        if (Number(file.size || 0) > 8 * 1024 * 1024) {
+          setError('图片太大了，上限 8MB')
+          return
+        }
+        setError('')
+        const reader = new FileReader()
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '')
+          if (!dataUrl) {
+            setError('读不出这张图')
+            return
+          }
+          Promise.resolve(onUpload(dataUrl)).catch((err) => {
+            setError(String((err && err.message) || err))
+          })
+        }
+        reader.onerror = () => setError('读这张图失败了')
+        reader.readAsDataURL(file)
+      }
+
+      const onFile = (e) => {
+        const file = e && e.target && e.target.files && e.target.files[0]
+        try {
+          if (e && e.target) e.target.value = ''
+        } catch {}
+        submitFile(file)
+      }
+
+      const setPreset = (id) => {
+        setError('')
+        Promise.resolve(onChange({ preset: id })).catch((err) => setError(String((err && err.message) || err)))
+      }
+
+      // 滑块拖动时只改本地显示值，松手才发请求 —— 拖一下发一次会打满端点。
+      // 用 ref 存待提交的值：onMouseUp 拿到的可能是「拖动前那次渲染」的闭包，
+      // 直接读 state 会读到 null（2026-11-25 冒烟里就是这么挂的）。
+      const [maskLocal, setMaskLocal] = useState(null)
+      const maskPending = useRef(null)
+      if (typeof maskPending.current === 'undefined') maskPending.current = null
+      const maskShown = maskLocal === null ? maskPercent(cur.opacity) : maskLocal
+      const commitMask = () => {
+        const pending = maskPending.current
+        if (pending === null) return
+        maskPending.current = null
+        // 不在这里 setMaskLocal(null)：提交会触发父组件重渲染，如果同时把本地值清掉，
+        // 滑块会先弹回旧位置、等响应回来再跳到新位置 —— 看着像「拖了没反应」。
+        // 交给下面那个 effect：等服务端值真的变了再清本地覆盖。
+        setError('')
+        Promise.resolve(onChange({ opacity: pending / 100 })).catch((err) =>
+          setError(String((err && err.message) || err)),
+        )
+      }
+      // 服务端值变了（提交成功 / 别处改了）→ 撤掉本地覆盖，滑块回到真实值。
+      useEffect(() => {
+        setMaskLocal(null)
+        maskPending.current = null
+      }, [cur.opacity])
+      // 鼠标在滑块外面松开也要落库（拖出边界松手时 input 收不到 mouseup）。
+      const commitRef = useRef(commitMask)
+      commitRef.current = commitMask
+      useEffect(() => {
+        const onUp = () => {
+          if (maskPending.current !== null) commitRef.current()
+        }
+        document.addEventListener('mouseup', onUp)
+        document.addEventListener('touchend', onUp)
+        return () => {
+          document.removeEventListener('mouseup', onUp)
+          document.removeEventListener('touchend', onUp)
+        }
+      }, [])
+
+      return h(
+        'div',
+        { className: 'wilbot-backdrop-row' },
+        h(
+          'div',
+          { className: 'wilbot-avatar-meta' },
+          h(
+            'div',
+            { className: 'wilbot-bd-row' },
+            BACKDROP_PRESETS.map((p) =>
+              h(
+                'button',
+                {
+                  key: p.id,
+                  type: 'button',
+                  className: 'wilbot-bd-chip',
+                  title: p.hint,
+                  'aria-pressed': cur.preset === p.id && !hasImage ? 'true' : 'false',
+                  disabled: busy,
+                  onClick: () => setPreset(p.id),
+                },
+                p.id === 'none' ? null : h('span', { className: 'wilbot-bd-swatch', 'data-preset': p.id }),
+                p.label,
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'wilbot-bd-row', style: { marginTop: '6px' }, 'data-slider': 'mask' },
+            h('span', { className: 'wilbot-bd-label' }, '遮罩'),
+            h('input', {
+              type: 'range',
+              className: 'wilbot-bd-range',
+              min: String(BACKDROP_MASK_MIN),
+              max: String(BACKDROP_MASK_MAX),
+              step: '1',
+              value: String(maskShown),
+              disabled: busy,
+              title: '往右拉遮罩更浓，字更清楚、图更淡',
+              'aria-label': '遮罩浓度',
+              'aria-valuetext': `${maskShown}%`,
+              onChange: (e) => {
+                const n = Number(e && e.target && e.target.value)
+                if (!Number.isFinite(n)) return
+                maskPending.current = n
+                setMaskLocal(n)
+              },
+              /*
+               松手才落库：拖动期间每次 onChange 都发请求会把端点打满。
+               2026-11-25 第二轮修的真 bug：这里原来还挂了 onChangeCapture: commitMask。
+               捕获阶段先于 onChange 跑，于是每拖一小步都在「提交上一步的值」——
+               提交会弹回滑块 + 父组件 setBackdropBusy(true) 把它 disabled 掉，
+               表现就是「按住拖不动」，用户当场报了这个问题。
+               现在只靠「动作结束」类事件提交，且在 document 上兜一层：
+               拖出滑块边界再松手时 input 自己收不到 mouseup。
+              */
+              onMouseUp: commitMask,
+              onTouchEnd: commitMask,
+              onKeyUp: commitMask,
+              // 键盘改完用 Tab 移开焦点也要落库。
+              onBlur: commitMask,
+            }),
+            h('span', { className: 'wilbot-bd-pct' }, `${maskShown}%`),
+          ),
+          h(
+            'div',
+            { className: 'wilbot-bd-note' },
+            mode === 'image'
+              ? '正在用你的图片。点上面任意预设会换掉它。'
+              : mode === 'preset'
+                ? '正在用内置预设。也可以传一张自己的图。'
+                : '背景会铺满整个 wilbot 页面。手机窄屏会自动关掉背景。',
+          ),
+          error ? h('div', { className: 'wilbot-avatar-err' }, error) : null,
+        ),
+        h('input', {
+          ref: inputRef,
+          type: 'file',
+          accept: 'image/png,image/jpeg,image/webp,image/gif',
+          style: { display: 'none' },
+          onChange: onFile,
+        }),
+        h(
+          'div',
+          { className: 'wilbot-avatar-acts' },
+          h(
+            'button',
+            { type: 'button', className: 'wilbot-avatar-btn', disabled: busy, onClick: pick },
+            busy ? '处理中…' : hasImage ? '换一张图' : '选一张图',
+          ),
+          hasImage
+            ? h(
+                'button',
+                { type: 'button', className: 'wilbot-avatar-btn', disabled: busy, onClick: () => onRemove() },
+                '删掉图',
+              )
+            : null,
+        ),
+      )
+    }
+
+    /* ==================================================================== */
     /* 人格编辑器（2026-11-16 用户：「我希望有一个界面也可以给我设定」）        */
     /* ==================================================================== */
 
@@ -2936,10 +3532,17 @@ WILBOT_MODULE_LOADER.load({
       onAvatarChange,
       onAvatarReset,
       onZoom,
+      backdrop,
+      onBackdropChange,
+      onBackdropUpload,
+      onBackdropRemove,
       personaInfo,
       onPersonaSaved,
     }) {
       const cwd = (data && data.cwd) || ''
+      // 记忆插件有没有装（2026-11-28）：没装记忆插件时，近况里只会告诉她
+      // 「你现在没有跨会话记忆」，面板上也标一句，免得用户以为它记得。
+      const memInfo = (data && data.memory) || null
       // 备份状态不再显示（用户 2026-11-20：「我不想在面板里看见这个了」）。
       // `data.backup` / `data.backupLogs` 接口照旧返回，需要时去 /wilbot/api/backup 看。
       // 右键菜单：{ id, x, y }，同时只开一个。坐标是视口的 fixed 定位。
@@ -2950,6 +3553,8 @@ WILBOT_MODULE_LOADER.load({
       const [armDelete, setArmDelete] = useState('')
       // 头像上传中（一张一张来，避免连点把 /avatar 打两次）
       const [avatarBusy, setAvatarBusy] = useState('')
+      // 背景上传中（换图要读几 MB 的 base64 + 落盘，按钮上要能看见在忙）
+      const [backdropBusy, setBackdropBusy] = useState(false)
 
       useEffect(() => {
         if (!menu) return undefined
@@ -3058,6 +3663,21 @@ WILBOT_MODULE_LOADER.load({
               h('dd', null, running ? '运行中' : blank ? '空，可开聊' : '待命'),
               h('dt', null, '话题'),
               h('dd', null, `${(topics || []).length} 个`),
+              // 记忆：没装记忆插件时这是一条要紧信息（它会真的记不住），
+              // 装了就不显示这一行 —— 天天看着「有记忆」没有任何用处。
+              memInfo && memInfo.has === false
+                ? h('dt', null, '记忆')
+                : null,
+              memInfo && memInfo.has === false
+                ? h(
+                    'dd',
+                    {
+                      style: { color: 'var(--dsw-alias-state-warn-primary)' },
+                      title: '这台机器没装记忆插件（meow-memory 之类）。装一个之后她才能真的跨会话记住你。',
+                    },
+                    '没装记忆插件',
+                  )
+                : null,
             ),
             // 兜底出口：话题不注册工作区，所以在原生侧栏里看不到，只能从这里跳。
             typeof onOpenNative === 'function'
@@ -3127,6 +3747,47 @@ WILBOT_MODULE_LOADER.load({
                   await onAvatarReset(kind)
                 } finally {
                   setAvatarBusy('')
+                }
+              },
+            }),
+          ),
+
+          /*
+           * 背景（用户 2026-11-25：「我想给咱的wilbot界面加一个壁纸一样的背景」）。
+           *
+           * 放工作台不占聊天区：换背景是一次性设置，和头像同理。
+           * 范围第二轮改成铺整页（m17062「背景范围我希望设置大一点」），
+           * 这里只是设置入口，实际铺不铺由 WilbotPage 上的 data-backdrop 决定。
+           */
+          h(
+            'div',
+            { className: 'wilbot-sec' },
+            h('div', { className: 'wilbot-sec-title' }, '背景'),
+            h(BackdropPicker, {
+              value: backdrop,
+              busy: backdropBusy,
+              onChange: async (patch) => {
+                setBackdropBusy(true)
+                try {
+                  await onBackdropChange(patch)
+                } finally {
+                  setBackdropBusy(false)
+                }
+              },
+              onUpload: async (dataUrl) => {
+                setBackdropBusy(true)
+                try {
+                  await onBackdropUpload(dataUrl)
+                } finally {
+                  setBackdropBusy(false)
+                }
+              },
+              onRemove: async () => {
+                setBackdropBusy(true)
+                try {
+                  await onBackdropRemove()
+                } finally {
+                  setBackdropBusy(false)
                 }
               },
             }),
@@ -3399,10 +4060,28 @@ WILBOT_MODULE_LOADER.load({
      * QQ 那排里还有截图/语音/邮件 —— DSH 没有任何对应能力，硬做只能骗人，
      * 所以干脆不摆按钮（用户 2026-11-15 问过一轮，当时就说清了这三档）。
      */
-    function ComposerTools({ disabled, imageDisabled, fileDisabled, onPickImages, onPickFiles, onPickEmoji }) {
+    function ComposerTools({
+      disabled,
+      imageDisabled,
+      fileDisabled,
+      onPickImages,
+      onPickFiles,
+      onPickEmoji,
+      stickers,
+      stickerBusy,
+      stickerMsg,
+      onPickSticker,
+      onAddStickers,
+      onRemoveSticker,
+    }) {
       const imgRef = useRef(null)
       const fileRef = useRef(null)
+      const stkRef = useRef(null)
       const [emoji, setEmoji] = useState(false)
+      // 浮层里两页：'emoji' 一排字符 / 'stk' 表情包（内置 + 我的）。
+      const [pane, setPane] = useState('emoji')
+      // 拖图到表情包区域时的高亮计数（不用 boolean：拖过子元素会连发 leave）。
+      const [drag, setDrag] = useState(0)
       const boxRef = useRef(null)
       // 没传 imageDisabled/fileDisabled 时退回统一开关，调用方少写两个参数也不出错。
       const noImage = imageDisabled === undefined ? !!disabled : !!imageDisabled
@@ -3471,7 +4150,7 @@ WILBOT_MODULE_LOADER.load({
         }),
         btn(
           'img',
-          '🖼',
+          h(ComposerImageIcon, null),
           '发图片（也可以直接粘贴或拖进来）',
           () => {
             if (imgRef.current) imgRef.current.click()
@@ -3480,44 +4159,204 @@ WILBOT_MODULE_LOADER.load({
         ),
         btn(
           'file',
-          '📄',
+          h(ComposerFileIcon, null),
           '发文件',
           () => {
             if (fileRef.current) fileRef.current.click()
           },
           noFile,
         ),
-        btn('emoji', '😊', '表情', () => setEmoji((v) => !v), !!disabled),
+        btn('emoji', h(ComposerEmojiIcon, null), '表情', () => setEmoji((v) => !v), !!disabled),
         emoji
           ? h(
               'div',
               { className: 'wilbot-emoji', role: 'dialog', 'aria-label': '表情' },
-              EMOJI_GROUPS.map((group) =>
+              // 两页页签。表情包那一页的角标显示总张数（内置 + 我的），
+              // 让人一眼知道里面有多少东西，不用点开数。
+              h(
+                'div',
+                { className: 'wilbot-emoji-tabs' },
                 h(
-                  'div',
-                  { key: group.name, className: 'wilbot-emoji-group' },
-                  h('div', { className: 'wilbot-emoji-title' }, group.name),
-                  h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'wilbot-emoji-tab',
+                    'data-active': pane === 'emoji' ? 'true' : 'false',
+                    onClick: () => setPane('emoji'),
+                  },
+                  '表情',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'wilbot-emoji-tab',
+                    'data-active': pane === 'stk' ? 'true' : 'false',
+                    onClick: () => setPane('stk'),
+                  },
+                  '表情包',
+                  h('span', { className: 'wilbot-emoji-tab-count' }, String((stickers && stickers.builtin ? stickers.builtin.length : 0) + (stickers && stickers.mine ? stickers.mine.length : 0))),
+                ),
+              ),
+              pane === 'emoji'
+                ? EMOJI_GROUPS.map((group) =>
+                    h(
+                      'div',
+                      { key: group.name, className: 'wilbot-emoji-group' },
+                      h('div', { className: 'wilbot-emoji-title' }, group.name),
+                      h(
+                        'div',
+                        { className: 'wilbot-emoji-grid' },
+                        group.items.map((ch) =>
+                          h(
+                            'button',
+                            {
+                              key: ch,
+                              type: 'button',
+                              className: 'wilbot-emoji-btn',
+                              onClick: () => {
+                                onPickEmoji(ch)
+                                setEmoji(false)
+                              },
+                            },
+                            ch,
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : h(
                     'div',
-                    { className: 'wilbot-emoji-grid' },
-                    group.items.map((ch) =>
+                    {
+                      className: 'wilbot-stk-drop',
+                      'data-drag': drag > 0 ? 'true' : 'false',
+                      onDragEnter: (e) => {
+                        if (e && e.preventDefault) e.preventDefault()
+                        setDrag((n) => n + 1)
+                      },
+                      onDragOver: (e) => {
+                        // 不 preventDefault 浏览器不会触发 drop。
+                        if (e && e.preventDefault) e.preventDefault()
+                        if (e && e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+                      },
+                      onDragLeave: () => setDrag((n) => (n > 0 ? n - 1 : 0)),
+                      onDrop: (e) => {
+                        if (e && e.preventDefault) e.preventDefault()
+                        setDrag(0)
+                        const files = Array.from((e && e.dataTransfer && e.dataTransfer.files) || [])
+                        if (files.length) onAddStickers(files)
+                      },
+                    },
+                    h(
+                      'div',
+                      { className: 'wilbot-stk-bar' },
+                      h(
+                        'span',
+                        { className: 'wilbot-stk-note' },
+                        String((stickers && stickers.builtin ? stickers.builtin.length : 0) + (stickers && stickers.mine ? stickers.mine.length : 0)),
+                        ' 张 · 拖图进来也能加',
+                      ),
+                      h('input', {
+                        ref: stkRef,
+                        type: 'file',
+                        accept: IMAGE_MEDIA_TYPES.join(','),
+                        multiple: true,
+                        className: 'wilbot-tool-input',
+                        onChange: (e) => {
+                          const files = Array.from((e.target && e.target.files) || [])
+                          if (e.target) e.target.value = ''
+                          if (files.length) onAddStickers(files)
+                        },
+                      }),
                       h(
                         'button',
                         {
-                          key: ch,
                           type: 'button',
-                          className: 'wilbot-emoji-btn',
+                          className: 'wilbot-stk-add',
+                          disabled: !!stickerBusy,
                           onClick: () => {
-                            onPickEmoji(ch)
-                            setEmoji(false)
+                            if (stkRef.current) stkRef.current.click()
                           },
                         },
-                        ch,
+                        stickerBusy ? '处理中…' : '＋ 导入',
                       ),
                     ),
+                    // 内置（只读）排前面：装好插件不用做任何事就有得用，
+                    // 自己导入的跟在后面。
+                    h(
+                      'div',
+                      { className: 'wilbot-stk-grid' },
+                      (stickers && stickers.builtin ? stickers.builtin : []).map((it) =>
+                        h(
+                          'button',
+                          {
+                            key: it.id,
+                            type: 'button',
+                            className: 'wilbot-stk',
+                            title: it.name || it.file,
+                            disabled: !!stickerBusy,
+                            onClick: () => onPickSticker({ ...it, builtin: true }),
+                          },
+                          h('img', {
+                            src: `${API}/stickers/raw?builtin=${encodeURIComponent(it.file)}`,
+                            alt: it.name || it.file,
+                            draggable: false,
+                            loading: 'lazy',
+                          }),
+                        ),
+                      ),
+                      (stickers && stickers.mine ? stickers.mine : []).map((it) =>
+                        h(
+                          'div',
+                          {
+                            key: it.id,
+                            className: 'wilbot-stk',
+                            title: it.name || it.id,
+                            // 「我的」那批是 div 不是 button（里面还要放一个删除按钮，
+                            // button 嵌 button 是非法 HTML），所以自己挂 role + 键盘。
+                            role: 'button',
+                            tabIndex: 0,
+                            'aria-disabled': stickerBusy ? 'true' : 'false',
+                            onClick: () => {
+                              if (!stickerBusy) onPickSticker(it)
+                            },
+                            onKeyDown: (e) => {
+                              if (!stickerBusy && (e.key === 'Enter' || e.key === ' ')) {
+                                if (e.preventDefault) e.preventDefault()
+                                onPickSticker(it)
+                              }
+                            },
+                          },
+                          h('img', {
+                            src: `${API}/stickers/raw?id=${encodeURIComponent(it.id)}`,
+                            alt: it.name || it.id,
+                            draggable: false,
+                            loading: 'lazy',
+                          }),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'wilbot-stk-del',
+                              title: '删掉这张',
+                              onClick: (e) => {
+                                if (e && e.stopPropagation) e.stopPropagation()
+                                onRemoveSticker(it.id)
+                              },
+                            },
+                            '×',
+                          ),
+                        ),
+                      ),
+                    ),
+                    stickerMsg && stickerMsg.text
+                      ? h(
+                          'div',
+                          { className: 'wilbot-emoji-msg', 'data-kind': stickerMsg.kind === 'error' ? 'error' : 'ok' },
+                          stickerMsg.text,
+                        )
+                      : null,
                   ),
-                ),
-              ),
             )
           : null,
       )
@@ -3527,7 +4366,7 @@ WILBOT_MODULE_LOADER.load({
     /* 聊天分区                                                              */
     /* ==================================================================== */
 
-    function ChatPartition({ services, benchOpen, onToggleBench }) {
+    function ChatPartition({ services, benchOpen, onToggleBench, backdrop, onBackdropChange }) {
       const sessions = services && services.sessions
       const remote = services && services.remote
       const api = services && services.api
@@ -3754,6 +4593,114 @@ WILBOT_MODULE_LOADER.load({
         setDraft((prev) => `${prev || ''}${ch}`)
       }, [])
 
+      /* ---- 表情包图库（用户 2026-11-28 点单） ----------------------------
+         内置那批随插件包走（`assets/stickers/`，只读），自己导入的在
+         `plugins-data/wilbot/stickers/`（能删）。界面上拼成一个网格，
+         不让人感知到是两个库 —— 只有「我的」那张会冒出删除按钮。 */
+      const [stk, setStk] = useState({ builtin: [], mine: [], limits: { maxBytes: 2097152, maxCount: 60 }, builtinName: '' })
+      const [stkBusy, setStkBusy] = useState(false)
+      const [stkMsg, setStkMsg] = useState(null)
+      // 拖图到表情包区域的高亮计数（和头像一样用计数器，不用 boolean）。
+      const [stkDrag, setStkDrag] = useState(0)
+
+      const loadStickers = useCallback(async () => {
+        try {
+          const data = await getApi('/stickers')
+          if (data && Array.isArray(data.builtin)) setStk(data)
+        } catch {
+          // 读不到就空着，不影响 emoji 那一页。
+        }
+      }, [])
+
+      useEffect(() => {
+        void loadStickers()
+      }, [loadStickers])
+
+      /** 导入一批图到「我的」。逐张转 dataUrl 再 POST，失败一张不拦后面的。 */
+      const addStickers = useCallback(
+        async (files) => {
+          const list = Array.from(files || []).filter(Boolean)
+          if (!list.length) return
+          const limit = Number(stk.limits && stk.limits.maxBytes) || 2 * 1024 * 1024
+          setStkBusy(true)
+          setStkMsg(null)
+          let added = 0
+          const fails = []
+          for (const file of list) {
+            try {
+              if (!IMAGE_MEDIA_TYPES.includes(String(file.type || ''))) {
+                fails.push(`${file.name || '这个文件'} 不是 png/jpeg/webp/gif`)
+                continue
+              }
+              if (Number(file.size || 0) > limit) {
+                fails.push(`${file.name || '这张图'} 超过 ${Math.round(limit / 1024 / 1024)}MB`)
+                continue
+              }
+              const dataUrl = await readFileAsDataUrl(file)
+              const data = await postApi('/stickers', { dataUrl, name: String(file.name || '').replace(/\.[^.]+$/, '') })
+              if (data && Array.isArray(data.mine)) setStk(data)
+              added += 1
+            } catch (e) {
+              fails.push(`${file.name || '这张图'}：${String((e && e.message) || e)}`)
+            }
+          }
+          setStkBusy(false)
+          if (added) setStkMsg({ kind: 'ok', text: `已导入 ${added} 张` })
+          if (fails.length) setStkMsg({ kind: 'error', text: fails.slice(0, 2).join('；') })
+        },
+        [stk.limits],
+      )
+
+      const removeSticker = useCallback(async (id) => {
+        setStkMsg(null)
+        try {
+          const data = await callApi(`/stickers?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+          if (data && Array.isArray(data.mine)) setStk(data)
+        } catch (e) {
+          setStkMsg({ kind: 'error', text: String((e && e.message) || e) })
+        }
+      }, [])
+
+      /** 点一张表情 → 走官方上传通道变成待发附件（不直接发出去）。 */
+      const pickSticker = useCallback(
+        async (item) => {
+          if (!item) return
+          const target = activeRef.current || ''
+          if (!target) {
+            setStkMsg({ kind: 'error', text: '会话还没准备好，稍等一下' })
+            return
+          }
+          setStkBusy(true)
+          setStkMsg(null)
+          try {
+            const url = item.builtin
+              ? `${API}/stickers/raw?builtin=${encodeURIComponent(item.file)}`
+              : `${API}/stickers/raw?id=${encodeURIComponent(item.id)}`
+            const res = await fetch(url)
+            if (!res.ok) throw new Error(`取图失败（HTTP ${res.status}）`)
+            const blob = await res.blob()
+            const mime = String(blob.type || item.mime || 'image/webp')
+            const name = `${item.name || item.id}.${mime.includes('png') ? 'png' : mime.includes('gif') ? 'gif' : 'webp'}`
+            let file = blob
+            // File 构造在旧宿主/测试环境里可能不存在 —— 退化成给 Blob 挂个 name。
+            try {
+              file = new File([blob], name, { type: mime })
+            } catch {
+              try {
+                Object.defineProperty(blob, 'name', { value: name })
+              } catch {}
+            }
+            addFiles([file])
+            setStkMsg({ kind: 'ok', text: '已加到待发' })
+          } catch (e) {
+            setStkMsg({ kind: 'error', text: String((e && e.message) || e) })
+          } finally {
+            setStkBusy(false)
+          }
+        },
+        [addFiles],
+      )
+
       /* ---- WorkBuddy 积分：进面板取一次，之后每 60 秒刷一次，
               页面不可见时跳过，卸载时清掉定时器。 ---- */
       useEffect(() => {
@@ -3800,16 +4747,36 @@ WILBOT_MODULE_LOADER.load({
             } catch {}
             const alive = sessionId && items.some((it) => it && it.sessionId === sessionId)
 
-            if (!cwd) {
-              const first = items.find((it) => it && it.sessionId && it.origin !== 'subagent')
-              cwd = (first && first.cwd) || ''
-            }
+            // 没有登记过 cwd 时才去猜 —— 但**绝不能**借用「列表里第一条会话」的 cwd。
+            // 2026-11-25 用户在手机上装完 wilbot，面板一打开，他的原工作区里就凭空
+            // 多出一个会话：因为下面这行 fallback 把「列表里第一条会话」的目录当成了
+            // wilbot 的目录，随后 sessions.create({ cwd }) 就照着它建在了原工作区。
+            // wilbot 的会话该落在它自己的 home —— Host 的 /session 会带回来，
+            // 而且 bootstrapHome() 在插件载入时已经把这个目录建好了。
+            if (!cwd) cwd = (saved && saved.home) || ''
 
             if (!alive) {
               if (typeof sessions.create !== 'function') throw new Error('sessions.create 不可用')
-              sessionId = await sessions.create(cwd ? { cwd } : {})
+              // 建在哪：**永远优先 wilbot 自己的 home**。
+              // 2026-11-25 用户报「手机上装完，原工作区凭空多出一个会话」——
+              // 就是因为这里用了 cwd（它可能来自旧的登记、也可能被下面的兜底
+              // 猜成了「列表第一条的目录」），于是会话被建到了别人的工作区里。
+              const createCwd = (saved && saved.home) || cwd
+              // 已经有一条落在同一目录里的空会话，就接管它，别再建一条 ——
+              // 换设备 / 清过登记表时，侧栏里不该越攒越多同样的空会话。
+              const reuse =
+                createCwd &&
+                items.find(
+                  (it) =>
+                    it &&
+                    it.sessionId &&
+                    it.origin !== 'subagent' &&
+                    it.blank === true &&
+                    it.cwd === createCwd,
+                )
+              sessionId = reuse ? reuse.sessionId : await sessions.create(createCwd ? { cwd: createCwd } : {})
               if (cancelled) return
-              const next = await postApi('/session/main', { sessionId, cwd, title: '当前话题' })
+              const next = await postApi('/session/main', { sessionId, cwd: createCwd, title: '当前话题' })
               if (cancelled) return
               setRecord(next)
             } else if (cwd && cwd !== saved.cwd) {
@@ -3848,6 +4815,48 @@ WILBOT_MODULE_LOADER.load({
         setLive({ active: false, text: '', tools: [] })
         setError('')
 
+        /*
+         * 「插件派给模型的任务」这一轮不显示。
+         *
+         * 2026-11-26 用户截图问「这个是什么」：聊天流里连续三条「本组整理完成」。
+         * 根因是 meow-memory 会把 dream/reflect 任务当成一条 user/message 注入会话
+         * （source.kind = 'plugin:meow-memory'，正文以 `[meow-memory-dream]` 开头），
+         * 而那条提示词的最后一句就是「完成后直接回复"本组整理完成"」。
+         * 我们早就把这类注入消息本身过滤掉了（见 eventToMessage 里的 kind 判断），
+         * 但**模型的回答是普通 assistant/message，没有来源标记** —— 于是它被当成
+         * 正常回复显示出来。用户看到的是自己的 AI 在自言自语记日记。
+         *
+         * 所以这里按「轮」静音：收到这类任务注入 → 本轮后续的 assistant 消息全丢；
+         * 遇到 turn/end 或一条真正的用户消息就解除。用用户消息兜底是必须的 ——
+         * 万一注入的轮没跑起来（例如已整理过被跳过），静音状态不能一直挂着，
+         * 否则会把下一轮真实回答也吞掉。
+         */
+        const TASK_INJECTION = /^\[meow-memory-(?:dream|reflect)\]/
+        let muteTask = false
+        /** 事件 → 该渲染的消息（null = 不渲染）。顺序敏感，snapshot 与实时流共用。 */
+        const ingest = (event) => {
+          if (!event || !event.type) return null
+          if (event.type === 'turn/end') {
+            muteTask = false
+            return null
+          }
+          if (event.type === 'user/message') {
+            const kind = event?.data?.source?.kind
+            if (kind === undefined || kind === 'user') {
+              muteTask = false
+              return eventToMessage(event)
+            }
+            const text = (Array.isArray(event?.data?.content) ? event.data.content : [])
+              .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+              .map((b) => b.text)
+              .join('')
+            if (TASK_INJECTION.test(text.trim())) muteTask = true
+            return null
+          }
+          if (event.type === 'assistant/message' && muteTask) return null
+          return eventToMessage(event)
+        }
+
         const run = async () => {
           try {
             const stream = await remote.follow(
@@ -3866,7 +4875,7 @@ WILBOT_MODULE_LOADER.load({
               if (frame.type === 'snapshot') {
                 const items = []
                 for (const rec of Array.isArray(frame.records) ? frame.records : []) {
-                  const msg = eventToMessage(rec && rec.event)
+                  const msg = ingest(rec && rec.event)
                   if (msg) items.push(msg)
                 }
                 setMessages(appendMessages([], items))
@@ -3877,6 +4886,8 @@ WILBOT_MODULE_LOADER.load({
               if (frame.type === 'assistant-stream') {
                 const chunk = frame.frame && frame.frame.chunk
                 if (!chunk) continue
+                // 静音轮里连光标都别闪：那不是回答用户。
+                if (muteTask) continue
                 if (chunk.type === 'text-delta') {
                   const add = String(chunk.text || '')
                   setLive((prev) => ({ ...prev, active: true, text: prev.text + add }))
@@ -3897,7 +4908,7 @@ WILBOT_MODULE_LOADER.load({
                 if (event.type === 'assistant/message') {
                   setLive({ active: false, text: '', tools: [] })
                 }
-                const msg = eventToMessage(event)
+                const msg = ingest(event)
                 if (msg) setMessages((prev) => appendMessages(prev, [msg]))
               }
             }
@@ -4045,6 +5056,32 @@ WILBOT_MODULE_LOADER.load({
         if (result && result.avatars) setAvatars(result.avatars)
       }, [])
 
+      /* ---- 背景（2026-11-25） ----
+         状态在 WilbotPage 上（因为要铺整页），这里只负责把用户的动作
+         转发出去。三个动作打到三个不同端点：
+           改预设/浓度 → POST /backdrop（小 JSON）
+           传图        → POST /backdrop/image（几 MB base64，单独放宽 body 上限）
+           删图        → DELETE /backdrop/image
+         不做乐观更新 —— 背景是纯展示，慢半秒没感觉，但状态和磁盘不一致
+         会让人以为「点了没反应」。 */
+      const saveBackdrop = useCallback(
+        async (patch) => {
+          if (typeof onBackdropChange === 'function') await onBackdropChange(patch)
+        },
+        [onBackdropChange],
+      )
+
+      const uploadBackdrop = useCallback(
+        async (dataUrl) => {
+          if (typeof onBackdropChange === 'function') await onBackdropChange({ dataUrl })
+        },
+        [onBackdropChange],
+      )
+
+      const removeBackdrop = useCallback(async () => {
+        if (typeof onBackdropChange === 'function') await onBackdropChange({ removeImage: true })
+      }, [onBackdropChange])
+
       /* ---- 真删一条话题 ----
          走 Host 的 /session/delete：停 agent → flush → detach → 删磁盘目录 →
          从登记表移除。删的是当前话题时，切到剩下第一条。 */
@@ -4175,6 +5212,8 @@ WILBOT_MODULE_LOADER.load({
       const activeTopic = topics.find((t) => t.id === activeId)
       // 顶栏标题和话题列表用同一口径：手动改过的优先，否则用 DSH 原生标题。
       const topicTitle = resolveTopicTitle(activeTopic)
+      // 背景在 WilbotPage 那一层铺整页（2026-11-25 第二轮），这里不再算
+      // backdropActive、也不再往 .wilbot-conv 上挂属性。
 
       const cap = h(
         'div',
@@ -4319,6 +5358,12 @@ WILBOT_MODULE_LOADER.load({
               onPickImages: addFiles,
               onPickFiles: addFiles,
               onPickEmoji: insertEmoji,
+              stickers: stk,
+              stickerBusy: stkBusy,
+              stickerMsg: stkMsg,
+              onPickSticker: pickSticker,
+              onAddStickers: addStickers,
+              onRemoveSticker: removeSticker,
             }),
             h(ModelPicker, {
               catalog,
@@ -4394,6 +5439,8 @@ WILBOT_MODULE_LOADER.load({
               {
                 className: 'wilbot-conv',
                 'data-drop': dropDepth > 0 ? 'true' : 'false',
+                // 背景属性已提到外层 .wilbot-page（2026-11-25 第二轮：铺整页）。
+                // 聊天区这里只管拖拽和消息渲染。
                 // 整块聊天区都能接文件（2026-11-15）：拖着资源管理器里的图往窗口里一扔就行，
                 // 不用先点按钮。dragenter/dragleave 会对子元素反复触发，所以用计数器而不是 boolean。
                 onDragEnter: (e) => {
@@ -4452,6 +5499,17 @@ WILBOT_MODULE_LOADER.load({
                 onAvatarChange: uploadAvatar,
                 onAvatarReset: resetAvatar,
                 onZoom: setZoom,
+                // 背景（2026-11-25）：整页铺，设置仍放面板里，不占聊天区。
+                backdrop,
+                onBackdropChange: async (patch) => {
+                  await saveBackdrop(patch)
+                },
+                onBackdropUpload: async (dataUrl) => {
+                  await uploadBackdrop(dataUrl)
+                },
+                onBackdropRemove: async () => {
+                  await removeBackdrop()
+                },
                 // 人格摘要（开关 / 是否自定义 / 多少字 / 挂到几个会话上）。
                 // 正文由编辑器展开时自己 GET /persona 拉。
                 personaInfo: (bench.data && bench.data.persona) || null,
@@ -5512,9 +6570,62 @@ WILBOT_MODULE_LOADER.load({
     /* 整页                                                                  */
     /* ==================================================================== */
 
+    /*
+     * 背景状态提在 WilbotPage 这一层（2026-11-25 第二轮）：
+     * 用户 m17062「背景范围我希望设置大一点，第一张图范围都可以覆盖」
+     * → 背景从「只铺聊天区」改成铺整个 .wilbot-page，
+     *   所以状态和属性都得挂到页面根节点上，聊天分区只负责把读到的值报上来。
+     */
     function WilbotPage(props) {
       const [tab, setTab] = useState('chat')
       const [benchOpen, setBenchOpen] = useState(true)
+      // 浓度默认 0.72（= 原 mid 档）；滑块给 0~1 的小数。
+      // 状态放在这一层而不是 ChatPartition：2026-11-25 第二轮背景要铺满整页，
+      // 顶栏 + 输入区 + 右侧工作台都得看到同一个值。
+      const [backdrop, setBackdrop] = useState({ preset: 'none', opacity: 0.72, custom: null })
+
+      /*
+       * 背景的唯一写入口。四种 payload：
+       *   { __replace }   → 启动时把 /session 带回来的初值灌进来，不发请求
+       *   { dataUrl }     → POST /backdrop/image（几 MB base64，Host 侧单独放宽了 body 上限）
+       *   { removeImage } → DELETE /backdrop/image
+       *   其余            → POST /backdrop（preset / opacity 这类小 JSON）
+       * 每次都拿响应里的 backdrop 覆盖本地状态，不做乐观更新 —— 背景是纯展示，
+       * 慢半秒没感觉；但状态与磁盘不一致会让人以为「点了没反应」。
+       */
+      const onBackdropChange = useCallback(async (payload) => {
+        const body = payload || {}
+        if (body.__replace) {
+          setBackdrop(body.__replace)
+          return
+        }
+        let result = null
+        if (body.dataUrl !== undefined) result = await postApi('/backdrop/image', { dataUrl: body.dataUrl })
+        else if (body.removeImage) result = await callApi('/backdrop/image', { method: 'DELETE' })
+        else result = await postApi('/backdrop', body)
+        if (result && result.backdrop) setBackdrop(result.backdrop)
+      }, [])
+
+      /*
+       * 背景初值：这一层是背景状态的唯一归属，所以自己也去 /session 拉一次。
+       *
+       * 不靠 ChatPartition 转发：它只在「聊天」分区挂着，切到「对外」时会被卸掉；
+       * 而且子组件在 mount 时回头调父组件的 setState，会让父组件重渲染、子组件
+       * 重建、effect 再跑一遍 —— 冒出「组件一直在标脏」的死循环（2026-11-25 撞过）。
+       * 这里用空依赖的 effect，一个挂载周期只拉一次。
+       */
+      useEffect(() => {
+        let cancelled = false
+        void (async () => {
+          try {
+            const saved = await callApi('/session')
+            if (!cancelled && saved && saved.backdrop) setBackdrop(saved.backdrop)
+          } catch {}
+        })()
+        return () => {
+          cancelled = true
+        }
+      }, [])
 
       const services = useMemo(
         () => ({
@@ -5541,9 +6652,43 @@ WILBOT_MODULE_LOADER.load({
         } catch {}
       }
 
+      // 背景要不要铺：预设为 none 且没有自定义图 = 完全不铺（伪元素不生成，和没这功能一样）。
+      // 有自定义图时 preset 是什么都无所谓 —— 图优先（Host 侧选预设会顺手删图）。
+      const backdropCustom = !!(backdrop && backdrop.custom && backdrop.custom.updatedAt)
+      const backdropActive = !!(
+        backdrop &&
+        ((backdrop.preset && backdrop.preset !== 'none') || backdropCustom)
+      )
+      const backdropMask =
+        backdrop && Number.isFinite(Number(backdrop.opacity))
+          ? Math.min(1, Math.max(0, Number(backdrop.opacity)))
+          : 0.72
+
       return h(
         'div',
-        { className: 'wilbot-page' },
+        {
+          className: 'wilbot-page',
+          /*
+           * 背景（用户 2026-11-25 两轮要求：先「加个壁纸一样的背景」，再
+           * 「范围设置大一点，第一张图范围都可以覆盖」→ 从聊天区提到整页）。
+           *
+           * 用一个 data-backdrop 表达三态而不是三个布尔：
+           *   'image'   → 有自定义图，走 --wilbot-backdrop-url
+           *   'preset'  → 内置纯 CSS 预设，靠 data-preset 选哪个
+           *   undefined → 完全不铺
+           * CSS 只认属性不认 JS 状态，所以刷新后不会先闪一下纯色再出图。
+           */
+          'data-backdrop': backdropActive ? (backdropCustom ? 'image' : 'preset') : undefined,
+          'data-preset': backdropActive && !backdropCustom ? backdrop.preset : undefined,
+          style: backdropActive
+            ? {
+                '--wilbot-backdrop-mask': String(backdropMask),
+                ...(backdropCustom
+                  ? { '--wilbot-backdrop-url': `url("${API}/backdrop/raw?v=${backdrop.custom.updatedAt}")` }
+                  : {}),
+              }
+            : undefined,
+        },
         h(
           'div',
           { className: 'wilbot-head' },
@@ -5604,7 +6749,16 @@ WILBOT_MODULE_LOADER.load({
         h(
           'div',
           { className: 'wilbot-body' },
-          tab === 'chat' ? h(ChatPartition, { services, benchOpen, onToggleBench: () => setBenchOpen((v) => !v) }) : h(ExternalPartition),
+          tab === 'chat'
+            ? h(ChatPartition, {
+                services,
+                benchOpen,
+                onToggleBench: () => setBenchOpen((v) => !v),
+                // 背景状态在 WilbotPage 上（要铺整页），ChatPartition 只负责转发动作。
+                backdrop,
+                onBackdropChange,
+              })
+            : h(ExternalPartition),
         ),
       )
     }

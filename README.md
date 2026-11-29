@@ -70,13 +70,45 @@ curl -fsSL "http://<电脑IP>:8787/wilbot-install.sh?token=<令牌>" | sh
 | `snowlumaHome` | 空（= `~/snowluma`） | SnowLuma 安装位置 |
 | `allowPrivate` | `[]` | 允许私聊的 QQ 号，空 = 谁都不回 |
 | `thinTools` | `true` | 三层架构：收走闲聊层「会动手」的工具，只留读文件 + `dispatch` |
-| `memoryHabits` | `true` | 在近况里附一段「什么时候该自己记」的记忆纪律 |
+| `memoryHabits` | `true` | 在近况里附一段「什么时候该自己记」的记忆纪律（**没装记忆插件时自动换成「你没有记忆」那版**，见下） |
+
+### 用哪个记忆插件都行（不绑定 meow-memory）
+
+wilbot **不依赖某一个记忆插件**，它靠「探测本机装了哪些记忆类工具」来决定怎么说话，所以生态里任何一个写记忆的 DSH 插件都能直接接上。
+
+探测按能力分三类，每类给一串候选名（`index.js` 的 `MEMORY_WRITE_TOOLS` / `MEMORY_SEARCH_TOOLS` / `MEMORY_UPDATE_TOOLS`）：
+
+| 能力 | 认的名字（按顺序取第一个存在的） |
+|---|---|
+| 写 | `memory_remember` · `memory_save` · `memory_write` · `memory_add` · `memory_append` · `remember` |
+| 查 | `memory_search` · `memory_recall` · `memory_query` · `memory_list` · `recall` |
+| 改 | `memory_update` · `memory_edit` · `memory_rewrite` · `memory_update_section` · `memory_merge` |
+
+已按真实插件核对过取名差异：meow-memory 是 `memory_remember`；dsh-prime-memory 是 `memory_write`；dsh-longterm-memory / @zzerx 是 `memory_save`；dsh-memory-memkit 是 `memory_write` + `memory_recall`；dsh-soul-md 是 `memory_append`；**dsh-fish-memory 干脆叫 `remember`，没有 `memory_` 前缀** —— 只认 `memory_remember` 的话这些人全都用不上。
+
+探到之后，近况里注入的记忆纪律会**直接写真实的工具名**（「当场用 `memory_write` 记下来」），不会出现「让你调一个不存在的工具」这种事。三种情况分得很清楚：
+
+- 只有写的能力（没有任何查/改）→ 只给「该记就记」，不提查重
+- 只有查的能力（只读的记忆库）→ 只说「先查再答」，不让她去写
+- 一个都没有 → 换成「你**没有**跨会话记忆，别答应'我记住了'」
+
+`/status` 的 `memory` 字段能看到当前探测结果：
+
+```json
+{ "tools": ["memory_remember","memory_search","memory_update"], "has": true,
+  "caps": "memory_remember", "note": "有记忆插件（写=memory_remember 查=memory_search 改=memory_update）" }
+```
+
+60 秒缓存：装/卸记忆插件不用重启 DSH，一分钟内自动跟上。工作台「状态」里只在**一个都没有**时标一行橙色「记忆：没装记忆插件」，装了任意一个就不显示。
 
 ## 数据与权限
 
 - 数据全部落在 `dataDir`（默认 `$DSH_HOME/plugins-data/wilbot`）：`state.json`（会话登记）、`channels.json`、`duty.json` / `duty-state.json`（B 站值班）、`persona.json`、`avatars/`、`search-index/`、`backups/`。
 - **不做任何自动对外动作**：B 站的评论必须先攒成草稿，由人在面板上点确认才发；私信收件人只认面板上填的号。
-- 面板接口只接受**本机回环**请求（`127.0.0.1` / `localhost` / `::1`），跨站写请求还需要 `content-type: application/json`。手机要访问请把 wilbot 装到手机自己的 DSH 上，而不是从浏览器远程开电脑的界面。
+- 面板接口有两层访问检查：
+  1. **来源检查**：只接受本机回环请求（`127.0.0.1` / `localhost` / `::1`），跨源请求拒绝，写请求必须是 `content-type: application/json`（挡 CSRF 的「简单请求」）。
+  2. **DSH 登录检查**：每个请求还要过宿主自己的 `ctx.connection.requestRejection(req)` —— 必须带这个 DSH 的浏览器登录凭证（`dsh-auth-*` cookie）或分发的 API token，没有就当 401 拒绝；Host/Origin 不可信当 403 拒绝。也就是说，**光在 127.0.0.1 上开了个网页，是不够调的**。
+  手机要访问请把 wilbot 装到手机自己的 DSH 上，而不是从浏览器远程开电脑的界面。
 
 ## 已知限制
 
