@@ -14,11 +14,9 @@
 
 | 填什么 | 说明 |
 | --- | --- |
-| `wilbot` | 从 npm 装（若已发布） |
-| `github:you/wilbot` | 从 Git 仓库装 |
-| `wilbot` | npm 名（发布到 npm 后可用） |
-| `github:owner/wilbot` | **GitHub 仓库**（市场里点安装走的就是这条） |
-| `F:\path\to\wilbot-0.1.2.tgz` | **本地压缩包绝对路径**（离线分发用这个） |
+| `github:eat-ice-gpu/wilbot` | **GitHub 仓库**（插件市场里点安装走的就是这条） |
+| `wilbot` | npm 名（发布到 npm 之后可用） |
+| `F:\path\to\wilbot-0.1.4.tgz` | **本地压缩包绝对路径**（离线分发用这个） |
 | `F:\path\to\wilbot` | 本地目录绝对路径（开发时用） |
 
 > 本地路径必须是**绝对路径**；相对路径会被拒绝（`a local path must be absolute`）。

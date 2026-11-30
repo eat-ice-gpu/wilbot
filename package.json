@@ -1,6 +1,6 @@
 {
   "name": "wilbot",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "wilbot —— DSH 左侧栏一级入口的聊天与对外接入面板：聊天分区（类 QQ 会话界面）+ 对外分区（QQ / B站等外部通道）",
   "type": "module",
   "main": "index.js",

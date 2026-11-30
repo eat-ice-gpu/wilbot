@@ -524,18 +524,19 @@ WILBOT_MODULE_LOADER.load({
    （注意只让 .wilbot-composer-inner 保持底色，外层 .wilbot-composer 已经透明了） */
 .wilbot-page[data-backdrop] .wilbot-composer-inner { background: var(--dsw-alias-bg-layer-1); }
 
-/* 窄屏（<=760px）关掉所有背景：手机上大图 + 遮罩会明显掉帧，
-   而且屏幕小、本来就没有“氛围”可讲。 */
+/* 窄屏（<=760px）也照常显示背景。
+   这里原来是一段 display:none，理由写的是「手机掉帧 + 小屏没氛围」——
+   2026-11-30 用户拿手机截图报「特定情况下背景无法生效」，问清楚后他明确要
+   「我要都能显示的，性能方面其实你不需要太担心，你尽力做就行」，所以：
+     · 背景不再关，只做「别让花纹把字糊掉」的适配
+     · 气泡回到不透明底（长回复压在花纹上要读得清）
+     · 工作台在窄屏是浮层抽屉，它自己保留底色，否则抽屉内容全浮在花纹上
+     · 顶栏 / 输入区仍然透明，否则整页背景被切出两道硬边
+   性能这块真正的开销是那张自定义大图，已经在传图前压过一版
+   （见 shrinkBackdropImage：长边超过 2000px 就先缩再传）；纯 CSS 预设是渐变，几乎零成本。 */
 @media (max-width: 760px) {
-  .wilbot-page[data-backdrop]::before,
-  .wilbot-page[data-backdrop]::after { display: none; }
   .wilbot-page[data-backdrop] .wilbot-msg[data-role='assistant'] .wilbot-bubble {
-    background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 72%, transparent);
-  }
-  .wilbot-page[data-backdrop] .wilbot-head,
-  .wilbot-page[data-backdrop] .wilbot-composer,
-  .wilbot-page[data-backdrop] .wilbot-bench {
-    background: var(--dsw-alias-bg-base);
+    background: var(--dsw-alias-bg-layer-1);
   }
   .wilbot-page[data-backdrop] .wilbot-bench { background: var(--dsw-alias-bg-layer-1); }
 }
@@ -2206,6 +2207,74 @@ WILBOT_MODULE_LOADER.load({
       })
     }
 
+    /* 背景图上传前先缩一遍（用户 2026-11-30：手机也要显示背景，性能让我自己看着办）。
+       原图 4000x3000 存成 8MB 塞进 state，每次打开页面浏览器都要解码一整张大图，
+       手机上是真会卡。这里把长边压到 2000px、转 webp 0.86，通常 8MB → 300~800KB，
+       屏上看不出差别（背景是 cover 铺满，本来就要裁）。
+       任何一步拿不到能力（老浏览器 / 冒烟里的假环境）就原样返回，绝不因为优化把上传弄挂。 */
+    const BACKDROP_SHRINK_MAX_EDGE = 2000
+    const BACKDROP_SHRINK_SKIP_BYTES = 700 * 1024
+
+    function shrinkBackdropImage(file) {
+      const readRaw = () => readFileAsDataUrl(file)
+      try {
+        // GIF 不碰：canvas 只能留下一帧，动图会被我压成静止图。
+        if (String(file.type || '') === 'image/gif') return readRaw()
+        const canCanvas =
+          typeof document !== 'undefined' &&
+          typeof document.createElement === 'function' &&
+          typeof Image === 'function'
+        if (!canCanvas) return readRaw()
+        // 已经又小又窄的就不重编码了：重编码只会更糊，省不下什么
+        const alreadySmall = Number(file.size || 0) <= BACKDROP_SHRINK_SKIP_BYTES
+        return new Promise((resolve) => {
+          const url = typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(file) : ''
+          if (!url) return resolve(readRaw())
+          const done = (out) => {
+            try { URL.revokeObjectURL(url) } catch {}
+            resolve(out || readRaw())
+          }
+          const img = new Image()
+          img.onload = () => {
+            try {
+              const w = img.naturalWidth || img.width || 0
+              const h = img.naturalHeight || img.height || 0
+              const maxEdge = Math.max(w, h)
+              if (!(maxEdge > 0)) return done(null)
+              const scale = Math.min(1, BACKDROP_SHRINK_MAX_EDGE / maxEdge)
+              const keepOriginal = scale >= 1 && alreadySmall
+              if (keepOriginal) return done(null)
+              const tw = Math.max(1, Math.round(w * scale))
+              const th = Math.max(1, Math.round(h * scale))
+              const canvas = document.createElement('canvas')
+              if (!canvas || typeof canvas.getContext !== 'function') return done(null)
+              canvas.width = tw
+              canvas.height = th
+              const g = canvas.getContext('2d')
+              if (!g || typeof g.drawImage !== 'function') return done(null)
+              g.drawImage(img, 0, 0, tw, th)
+              let out = ''
+              try { out = String(canvas.toDataURL('image/webp', 0.86) || '') } catch {}
+              if (!out || out.indexOf('data:image/webp') !== 0) {
+                try { out = String(canvas.toDataURL('image/jpeg', 0.88) || '') } catch { out = '' }
+              }
+              // 缩完反而更大就还是用原图（小图重编码会变大）。
+              // 原图转成 base64 大约膨胀 4/3，拿这个当基准比。
+              const rawApprox = Math.round(Number(file.size || 0) * 1.37)
+              if (!out || (rawApprox > 0 && out.length >= rawApprox * 1.1)) return done(null)
+              done(out)
+            } catch {
+              done(null)
+            }
+          }
+          img.onerror = () => done(null)
+          img.src = url
+        })
+      } catch {
+        return readRaw()
+      }
+    }
+
     /** 一条附件长什么样：图片按图渲染（要异步换 base64），普通文件按筹码渲染。 */
     function AttachmentView({ remote, sessionId, item, onZoom }) {
       const [src, setSrc] = useState('')
@@ -3155,19 +3224,19 @@ WILBOT_MODULE_LOADER.load({
           return
         }
         setError('')
-        const reader = new FileReader()
-        reader.onload = () => {
-          const dataUrl = String(reader.result || '')
-          if (!dataUrl) {
-            setError('读不出这张图')
-            return
-          }
-          Promise.resolve(onUpload(dataUrl)).catch((err) => {
+        // 先缩再传：手机也要显示背景，原图直接铺上去又大又糊（见 shrinkBackdropImage 注释）。
+        // shrinkBackdropImage 在任何一步失败时都会退回原图，所以这里不需要额外兜底。
+        Promise.resolve(shrinkBackdropImage(file))
+          .then((dataUrl) => {
+            if (!String(dataUrl || '')) {
+              setError('读不出这张图')
+              return
+            }
+            return Promise.resolve(onUpload(String(dataUrl)))
+          })
+          .catch((err) => {
             setError(String((err && err.message) || err))
           })
-        }
-        reader.onerror = () => setError('读这张图失败了')
-        reader.readAsDataURL(file)
       }
 
       const onFile = (e) => {
@@ -3293,7 +3362,7 @@ WILBOT_MODULE_LOADER.load({
               ? '正在用你的图片。点上面任意预设会换掉它。'
               : mode === 'preset'
                 ? '正在用内置预设。也可以传一张自己的图。'
-                : '背景会铺满整个 wilbot 页面。手机窄屏会自动关掉背景。',
+                : '背景会铺满整个 wilbot 页面，手机上也是。建议传图前先挑竖版，铺满效果更好。',
           ),
           error ? h('div', { className: 'wilbot-avatar-err' }, error) : null,
         ),

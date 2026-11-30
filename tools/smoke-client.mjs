@@ -3336,9 +3336,19 @@ await check('背景（用户 2026-11-25 两轮）：铺满整页，预设 / 传�
   ]) {
     if (!css.includes(sel)) throw new Error(`样式里缺少背景规则：${sel}`)
   }
-  // 窄屏必须关掉背景（手机上大图 + 遮罩会掉帧）
-  if (!/@media \(max-width: 760px\)[\s\S]*?\.wilbot-page\[data-backdrop\]::before/.test(css)) {
-    throw new Error('窄屏断点里没有关掉背景的规则')
+  // 窄屏（<=760px）**也**必须显示背景。
+  // 2026-11-30 用户拿手机截图报「特定情况下背景无法生效」：原来是 @media 里
+  // 一段 display:none 把两个伪元素关了。他明确要「我要都能显示的，性能方面
+  // 其实你不需要太担心，你尽力做就行」→ 这里改成反向断言，防止以后又有人
+  // 顺手把窄屏背景关掉。
+  const narrow = css.match(/@media \(max-width: 760px\)\s*\{([\s\S]*?)\n\}/)
+  if (narrow && /\[data-backdrop\][^{]*::(?:before|after)\s*\{[^}]*display:\s*none/.test(narrow[1])) {
+    throw new Error('窄屏断点里又把背景关掉了（用户 2026-11-30 明确要求手机上也要显示）')
+  }
+  // 反过来：窄屏这段必须还在、而且只做可读性适配（气泡不透明 / 工作台保留底色）
+  if (!narrow) throw new Error('样式里找不到窄屏断点 @media (max-width: 760px)')
+  if (!/\[data-backdrop\][^{]*\.wilbot-bubble/.test(narrow[1])) {
+    throw new Error('窄屏断点里应该把助手气泡改成不透明底（背景透上来会糊字）')
   }
 
   // —— ① 默认态：整页上不该有任何 data-backdrop ——
