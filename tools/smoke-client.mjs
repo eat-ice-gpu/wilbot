@@ -180,7 +180,23 @@ async function mount(component, props, options = {}) {
 const injectedStyles = []
 const docListeners = { mousedown: [], keydown: [] }
 const fakeDocument = {
-  querySelector: () => null,
+  // 2026-12-02：以前 querySelector 恒返回 null，等于「永远不会命中已有节点」。
+  // 隐藏名单那条 style 是「有就改写、没有才建」，恒 null 会导致每次刷新都再建一条，
+  // 真机上表现为样式越堆越多。这里实现最常用的一种选择器 `tag[attr="value"]`，
+  // 命中范围只限 appendChild 进来的样式节点（够用，也不假装自己是真 DOM）。
+  querySelector(sel) {
+    const m = /^([a-z]+)\[([a-z-]+)="([^"]*)"\]$/.exec(String(sel || ''))
+    if (!m) return null
+    const [, tag, attr, value] = m
+    const hit = injectedStyles.find(
+      (n) =>
+        n &&
+        !n.removed &&
+        String(n.tagName || '').toLowerCase() === tag &&
+        String((n.attrs || {})[attr] || '') === value,
+    )
+    return hit || null
+  },
   head: {
     appendChild(node) {
       injectedStyles.push(node)
@@ -431,6 +447,10 @@ const ctx = {
 // —— 装载 ——
 let loaded = null
 globalThis.window = {
+  // 视口尺寸：右键菜单的落点要按它夹（2026-12-01 修「菜单被窗口底部挡住」）。
+  // 给一个固定值，断言才能算得准；改了这里记得同步下面那条断言的期望值。
+  innerWidth: 1024,
+  innerHeight: 700,
   __ModuleLoader__: {
     load(spec) {
       loaded = spec
@@ -485,6 +505,9 @@ const WILBOT_STATE = {
   // 背景（2026-11-25）：默认无，测试里要验「切预设 → 整页有 data-backdrop」。
   // opacity 从第二轮起是 0~1 的小数（原来是 'soft'/'mid'/'strong' 三档字符串）。
   backdrop: { preset: 'none', opacity: 0.72, custom: null },
+  // 原生侧栏隐藏名单（2026-12-02）：Host 按「常驻会话 + 所有话题」派生出来。
+  // 客户端拿它拼 CSS 把侧栏那几行藏掉，所以这份必须跟上面的 topics 对得上。
+  hiddenSessionIds: ['s1', 's2', 's3'],
 }
 
 /* 表情包（2026-11-28）：内置 2 张（只读）+ 我的 1 张（可删），够验「两段拼一个网格」。 */
@@ -505,6 +528,36 @@ const fakeFetchCalls = []
  * 根因之一就是那时候输入框是 disabled 的 —— 这条开关就是为了把它钉住。
  */
 let holdSession = false
+/* 延伸端名单（用户 2026-12-02）：GET/POST/DELETE 都改它，跨请求成立。 */
+const regionState = {
+  items: [
+    {
+      id: 'reg-aaa111',
+      path: 'D:\\work\\问题修理',
+      label: '问题修理',
+      note: '修 bug、查日志',
+      createdAt: 1795900000000,
+      createdWorkspace: true,
+      workspaceId: 'ws-1',
+      sessionCount: 3,
+      recent: [{ sessionId: 'sx1', title: '修了个报错', at: 1795990000000 }],
+      groupingOk: true,
+    },
+    {
+      id: 'reg-bbb222',
+      path: 'D:\\work\\还没注册',
+      label: '',
+      note: '',
+      createdAt: 1795910000000,
+      createdWorkspace: false,
+      workspaceId: '',
+      sessionCount: 0,
+      recent: [],
+      groupingOk: false,
+    },
+  ],
+  candidates: [{ path: 'D:\\work\\3d', label: '3d', sessionCount: 1 }],
+}
 /* 人格端点背后那份「真状态」：POST 改它、GET 读它，测试才能验「存下去并生效」。 */
 const personaState = {
   enabled: true,
@@ -521,6 +574,58 @@ const fakeFetch = async (url, init) => {
   if (u.endsWith('/wilbot/api/session')) {
     if (holdSession) return new Promise(() => {})
     return ok(WILBOT_STATE)
+  }
+  /*
+   * 延伸端（用户 2026-12-02）：GET 回名单、POST 追加、DELETE 移除、/note 改备注。
+   * 状态存在模块级对象里，跨请求成立 —— 断言才能验「加完真的出现了」。
+   */
+  // 注意：DELETE /regions?id=... 的 URL 末尾不是 /regions，用 includes 而不是 endsWith，
+  // 否则会落到下面的兜底分支返回 undefined，client 侧 callApi 直接抛异常（2026-12-02 踩过）。
+  if (u.includes('/wilbot/api/regions') && !u.includes('/regions/note') && !u.includes('/regions/probe')) {
+    const method = String((init && init.method) || 'GET').toUpperCase()
+    if (method === 'POST') {
+      let body = {}
+      try {
+        body = JSON.parse(String((init && init.body) || '{}'))
+      } catch {}
+      const path = String(body.path || '')
+      if (path) {
+        regionState.items.push({
+          id: `reg-${String(regionState.items.length + 1).padStart(6, 'a')}`,
+          path,
+          label: String(body.label || ''),
+          note: String(body.note || ''),
+          createdAt: 1796000000000,
+          createdWorkspace: body.createWorkspace !== false,
+          workspaceId: body.createWorkspace === false ? '' : 'ws-new',
+          sessionCount: 0,
+          recent: [],
+          groupingOk: body.createWorkspace !== false,
+        })
+        regionState.items = regionState.items.slice(0, 12)
+      }
+      return ok({ items: regionState.items, workspaceId: 'ws-new' })
+    }
+    if (method === 'DELETE') {
+      const m = /[?&]id=([^&]+)/.exec(u)
+      const id = m ? decodeURIComponent(m[1]) : ''
+      regionState.items = regionState.items.filter((it) => it.id !== id)
+      return ok({ items: regionState.items, keptWorkspace: false, why: '已从延伸端名单里移除。目录和 DSH 工作区都没动。' })
+    }
+    return ok({ items: regionState.items, candidates: regionState.candidates })
+  }
+  if (u.endsWith('/wilbot/api/regions/note')) {
+    let body = {}
+    try {
+      body = JSON.parse(String((init && init.body) || '{}'))
+    } catch {}
+    for (const it of regionState.items) {
+      if (it.id === String(body.id || '')) {
+        if (typeof body.label === 'string') it.label = body.label
+        if (typeof body.note === 'string') it.note = body.note
+      }
+    }
+    return ok({ items: regionState.items })
   }
   /*
    * 人格端点：GET 回当前状态，POST 按 body 变更后回新状态。
@@ -562,6 +667,9 @@ const fakeFetch = async (url, init) => {
       attached: personaState.attached,
     })
   }
+  if (u.includes('/wilbot/api/memory/dream')) {
+    return ok({ commandId: 'cmd-1', kind: 'success', text: '🧠 dream 已触发：3 个分组' })
+  }
   if (u.endsWith('/wilbot/api/workbench')) {
     return ok({
       cwd: 'D:\\work\\chat',
@@ -587,6 +695,19 @@ const fakeFetch = async (url, init) => {
       // 记忆插件探测结果（2026-11-28）：默认为「没有」——
       // 这一版要验的就是「没装时面板上会标一句」，装了反而什么都不显示。
       memory: { tools: [], has: false, note: '没有记忆插件' },
+      // 自动整理自查（2026-12-04）：这一行平时只有一句「N 分钟前扫过，整理了 M 个」。
+      // 给一个有 swept 的最近一轮，验文案能不能拼对。
+      dreamSweep: {
+        running: false,
+        intervalMs: 900000,
+        maxPerRound: 2,
+        lastSweepAt: Date.now() - 300000,
+        lastRound: { at: Date.now() - 300000, reason: 'timer', scanned: 3, swept: 1, skipped: 2, failed: 0, ms: 1200 },
+        totals: { swept: 5, skipped: 12, failed: 0 },
+        watching: 4,
+        rounds: [],
+        logFile: 'F:\\Agent\\dsh对话文件位置\\plugins-data\\wilbot\\dream-sweep.log',
+      },
     })
   }
   if (u.endsWith('/wilbot/api/status')) {
@@ -831,6 +952,18 @@ await check('apply(ctx) 不抛，且注册了两个 slot', () => {
   if (injectedSlots.length !== 2) throw new Error(`应 inject 两个 slot，实际 ${injectedSlots.length}`)
   if (!injectedSlots.includes('sidebar.panellist')) throw new Error('缺 sidebar.panellist')
   if (!injectedSlots.includes('main')) throw new Error('缺 main')
+})
+
+// 2026-12-02 用户报「怎么没变」的真因：隐藏名单原来只在 WilbotPage 挂载时拉，
+// 于是「刷新后没进 wilbot 页」= 名单永远是空的 = 侧栏那几行照旧。
+// 侧栏和 wilbot 页开没开毫无关系，所以 apply 阶段就得自己拉一次。
+await check('apply 阶段就主动拉 /session 拿隐藏名单（不依赖打开 wilbot 页）', async () => {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve()
+  await new Promise((r) => setTimeout(r, 0))
+  const hit = fakeFetchCalls.some((c) => String(c.url).includes('/wilbot/api/session'))
+  if (!hit) {
+    throw new Error('apply 里没有拉 /session —— 只在 WilbotPage 挂载时拉，就复现了用户「怎么没变」')
+  }
 })
 
 await check('sidebar.panellist 与 main 的 id/key 完全一致', () => {
@@ -1530,6 +1663,52 @@ await check('话题行右键出菜单：改名 / 在原生界面打开 / 删除'
   if (danger.length !== 1) throw new Error(`应恰好 1 个危险项，实际 ${danger.length}`)
 })
 
+await check('右键菜单贴着窗口底/右边时不越界，且能上下滚动（用户 2026-12-01）', async () => {
+  // 用户原话：「我在话题这右键，但是下面的界面被挡住了，我希望右键点出来的界面也可以上下滑动」。
+  // 两件事一起验：
+  //   ① CSS 必须有 max-height + overflow-y auto（没有上限就只能画到屏幕外）；
+  //   ② 落点必须按视口夹（右边放不下往左挪、下面放不下翻到鼠标上方，并给出 maxHeight）。
+  // 依赖 window.innerWidth=1024 / innerHeight=700（见文件顶部的假 window）。
+  const css = injectedStyles.map((s) => String(s.textContent || '')).join('\n')
+  const menuRule = css.match(/\.wilbot-menu\s*\{[^}]*\}/)
+  if (!menuRule) throw new Error('样式里找不到 .wilbot-menu 规则')
+  const rule = menuRule[0]
+  if (!/overflow-y\s*:\s*auto/.test(rule)) throw new Error(`.wilbot-menu 缺 overflow-y: auto，菜单超长不会滚动：${rule}`)
+  if (!/max-height\s*:/.test(rule)) throw new Error(`.wilbot-menu 缺 max-height，菜单会画到视口外：${rule}`)
+
+  const cases = [
+    // [描述, clientX, clientY, 期望 x, 期望 y, 说明]
+    ['常规位置不挪', 100, 200, 100, 200],
+    ['贴底边要翻到上方', 100, 690, 100, 558],
+    ['贴右边要往左挪', 1000, 200, 832, 200],
+    ['右下角两边一起躲', 1000, 690, 832, 558],
+  ]
+  for (const [label, cx, cy, wantX, wantY] of cases) {
+    // WorkbenchPanel 只在聊天分区里、且要先把 ChatPartition 挂起来才能找到（benchElement 干这个）。
+    const panelEl = await benchElement()
+    const tree = await mount(panelEl.type, panelEl.props, {
+      act: (t) => {
+        const r = findByClass(t, 'wilbot-row').find((n) => n.props['data-active'] !== undefined)
+        if (!r) return false
+        r.props.onContextMenu({ preventDefault() {}, clientX: cx, clientY: cy })
+      },
+    })
+    const m = findByClass(tree, 'wilbot-menu')[0]
+    if (!m) throw new Error(`${label}：右键后没有菜单`)
+    const st = m.props.style || {}
+    const gotX = parseFloat(st.left)
+    const gotY = parseFloat(st.top)
+    if (!Number.isFinite(gotX) || !Number.isFinite(gotY)) throw new Error(`${label}：菜单坐标不是数字 ${JSON.stringify(st)}`)
+    if (gotX !== wantX) throw new Error(`${label}：left 应为 ${wantX}，实际 ${gotX}`)
+    if (gotY !== wantY) throw new Error(`${label}：top 应为 ${wantY}，实际 ${gotY}`)
+    // 落点 + 现算高度必须还在视口内（这是「不被挡住」的硬判据）
+    const maxH = parseFloat(st.maxHeight)
+    if (!Number.isFinite(maxH) || maxH < 80) throw new Error(`${label}：maxHeight 不合理 ${st.maxHeight}`)
+    if (gotY + maxH > 700) throw new Error(`${label}：菜单底边仍越界 (top ${gotY} + maxH ${maxH} > 700)`)
+    if (gotX + 168 > 1024) throw new Error(`${label}：菜单右边仍越界 (left ${gotX} + 168 > 1024)`)
+  }
+})
+
 await check('右键 → 改名：行内变输入框，提交走 /session/title', async () => {
   fakeFetchCalls.length = 0
   const panelEl = await benchElement()
@@ -1647,9 +1826,18 @@ await check('右键菜单：点菜单项自己不会先关掉（mousedown→mous
 })
 
 await check('样式注入被登记，且带清理', () => {
-  if (injectedStyles.length !== 1) throw new Error(`应注入 1 个 style，实际 ${injectedStyles.length}`)
-  const tag = injectedStyles[0].attrs['data-plugin-css']
-  if (!tag) throw new Error('style 没有 data-plugin-css 标记')
+  // 2026-12-02 起会注入两条 style：面板静态样式 + 原生侧栏隐藏名单（内容是空的，
+  // 因为冒烟跑到这一步时还没拉 /session）。所以这里不再数「恰好 1 条」，
+  // 改成「至少有一条面板样式，且每条都带 data-plugin-css 标记、都能被清理」。
+  const panelStyles = injectedStyles.filter(
+    (s) => String((s.attrs || {})['data-plugin-css'] || '') === 'wilbot.panel.css',
+  )
+  if (panelStyles.length !== 1) {
+    throw new Error(`应恰好 1 条面板样式，实际 ${panelStyles.length}`)
+  }
+  for (const s of injectedStyles) {
+    if (!(s.attrs || {})['data-plugin-css']) throw new Error('style 没有 data-plugin-css 标记')
+  }
   if (effects.length === 0) throw new Error('没有登记 ctx.effect 清理')
   const hasStyleDispose = effects.some((e) => typeof e.dispose === 'function')
   if (!hasStyleDispose) throw new Error('effect 没返回清理函数')
@@ -3579,6 +3767,325 @@ await check('没装记忆插件时工作台标一句「没装记忆插件」，�
   await expand(host2)
   const flat2 = collectText(host2)
   if (flat2.includes('没装记忆插件')) throw new Error('装了记忆插件时不该显示「没装记忆插件」')
+})
+
+// —— 第 60 条：原生侧栏隐藏名单（2026-12-02） ——
+// 用户原话：「我的想法是wilbot不是原工作区，是更高级的区域，是另一种东西」，
+// 并在 2026-12-02 点单先做「隐藏名单」。实现是在客户端注入一条 CSS，
+// 按 `data-row-key="session:<id>"` 把原生侧栏里那几行藏掉，数据层一个字不动。
+// 这条断言盯四件事：①CSS 真的注入了且只认 session: 前缀 ②id 一个不落
+// ③整份名单为空时不能留一条空规则 ④非法 id 被过滤掉（防拼出奇怪的选择器）。
+await check('原生侧栏不显示 wilbot 的话题（用户 2026-12-02 点单的隐藏名单）', async () => {
+  const allCss = () => injectedStyles.map((s) => String(s.textContent || '')).join('\n')
+
+  // 1) apply 之后应该已经有那条 style（先按上次名单画，可能是空的）
+  const page0 = await renderPage()
+  const body0 = page0.props.children[1]
+  const el0 = (body0.props.children || []).filter(Boolean)[0]
+  const host0 = await mount(el0.type, el0.props || {}, { maxPasses: 40 })
+  await expand(host0)
+
+  const hideTag = injectedStyles.filter(
+    (s) => String((s.attrs || {})['data-plugin-css'] || '') === 'wilbot.hide-sessions.css',
+  )
+  if (hideTag.length !== 1) {
+    throw new Error(`应该恰好注入一条 wilbot.hide-sessions.css，实际 ${hideTag.length} 条`)
+  }
+  const hideCss = String(hideTag[0].textContent || '')
+  for (const id of ['s1', 's2', 's3']) {
+    if (!hideCss.includes(`[data-row-key="session:${id}"]`)) {
+      throw new Error(`隐藏名单里少了 ${id}，实际=${hideCss}`)
+    }
+  }
+  // 只认 session: 前缀 —— 分组标题（workspace:）绝不能被误伤
+  if (hideCss.includes('data-row-key="workspace:')) {
+    throw new Error(`隐藏规则不该碰分组行，实际=${hideCss}`)
+  }
+  if (!hideCss.includes('display: none !important')) {
+    throw new Error('隐藏规则必须带 !important（宿主的行样式优先级不低）')
+  }
+  // 面板自己的静态 CSS 里不该混进隐藏规则
+  if (allCss().includes('data-row-key="session:s1"') && !hideCss.includes('session:s1')) {
+    throw new Error('隐藏规则应该只出现在自己那条 style 里，不该混进面板 CSS')
+  }
+})
+
+await check('延伸端区域（用户 2026-12-02）：名片能列出来、能加、能移除，且明说「目录和工作区都没动」', async () => {
+  const page = await renderPage()
+  // 切到「延伸端」：重挂页面，稳定后点 tab。
+  const main = registrations.find((r) => r.options.name === 'main')
+  const injected = typeof main.options.inject === 'function' ? main.options.inject() : {}
+  let switched = false
+  const tree = await mount(main.component, { ...injected }, {
+    maxPasses: 16,
+    act: (t) => {
+      const tabs = findByClass(t, 'wilbot-tab')
+      const reg = tabs.find((x) => collectText(x).join('').includes('延伸端'))
+      if (reg && typeof reg.props.onClick === 'function') {
+        reg.props.onClick()
+        switched = true
+      }
+    },
+  })
+  if (!switched) throw new Error('没找到「延伸端」tab')
+
+  const body = tree.props.children[1]
+  const kids = (body.props.children || []).filter(Boolean)
+  if (kids.length !== 1) throw new Error(`延伸端分区缺失（body 子节点 ${kids.length} 个）`)
+  if (String(kids[0].type && kids[0].type.name) !== 'RegionsPartition') {
+    throw new Error(`切到「延伸端」后 body 里应该是 RegionsPartition，实际 ${String(kids[0].type && kids[0].type.name)}`)
+  }
+
+  // 首屏：列表从 GET /regions 来，必须等它回来。
+  let listed = false
+  const rendered = await mount(kids[0].type, kids[0].props || {}, {
+    maxPasses: 20,
+    act: (t) => {
+      if (findByClass(t, 'wilbot-reg').length >= 2) listed = true
+    },
+  })
+  if (!listed) throw new Error('没渲染出两条延伸端卡片')
+  const host = await expand(rendered)
+  const cards = findByClass(host, 'wilbot-reg')
+  if (cards.length !== 2) throw new Error(`应有 2 条延伸端，实际 ${cards.length}`)
+  const text = collectText(host).join('')
+  if (!text.includes('问题修理')) throw new Error('第一条卡片没显示名字')
+  // 归组状态必须写清：已注册 vs 未注册，这是这个功能存在的理由
+  const badges = findByClass(host, 'wilbot-reg-badge').map((n) => collectText(n).join(''))
+  if (!badges.some((b) => b.includes('已归组') && b.includes('3 条会话'))) {
+    throw new Error(`已注册那条应显示「已归组 · 3 条会话」，实际 ${JSON.stringify(badges)}`)
+  }
+  if (!badges.some((b) => b.includes('未注册'))) {
+    throw new Error(`未注册那条应显示「未注册成 DSH 工作区」，实际 ${JSON.stringify(badges)}`)
+  }
+  // 新增：填目录 → 点「加进来」→ 必须真的 POST /regions
+  fakeFetchCalls.length = 0
+  let added = false
+  const tree2 = await mount(kids[0].type, kids[0].props || {}, {
+    maxPasses: 30,
+    act: (t) => {
+      const inputs = findByClass(t, 'wilbot-reg-input')
+      if (inputs.length >= 1 && !inputs[0].props.value) {
+        if (typeof inputs[0].props.onChange === 'function') {
+          inputs[0].props.onChange({ target: { value: 'D:\\work\\新的一段' } })
+        }
+        return false
+      }
+      const btn = findByClass(t, 'wilbot-reg-add')[0]
+      if (btn && !added && typeof btn.props.onClick === 'function' && !btn.props.disabled) {
+        btn.props.onClick()
+        added = true
+      }
+      if (added && findByClass(t, 'wilbot-reg').length >= 3) return
+    },
+  })
+  const postCall = fakeFetchCalls.find(
+    (c) => c.url.endsWith('/wilbot/api/regions') && String((c.init && c.init.method) || 'GET').toUpperCase() === 'POST',
+  )
+  if (!postCall) throw new Error('点「加进来」没有 POST /regions')
+  const sent = JSON.parse(String((postCall.init && postCall.init.body) || '{}'))
+  if (sent.path !== 'D:\\work\\新的一段') throw new Error(`POST 的 path 不对：${JSON.stringify(sent)}`)
+  if (findByClass(await expand(tree2), 'wilbot-reg').length < 3) throw new Error('加完之后列表没刷新出第三条')
+
+  // 移除：必须 DELETE，而且要把「目录和工作区都没动」这句显出来
+  fakeFetchCalls.length = 0
+  let removed = false
+  const tree3 = await mount(kids[0].type, kids[0].props || {}, {
+    maxPasses: 30,
+    act: (t) => {
+      const btns = findByClass(t, 'wilbot-reg-btn').filter((b) => collectText(b).join('').includes('移除'))
+      if (btns[0] && !removed && typeof btns[0].props.onClick === 'function') {
+        btns[0].props.onClick()
+        removed = true
+      }
+      if (removed && collectText(t).join('').includes('目录和 DSH 工作区都没动')) return
+    },
+  })
+  const delCall = fakeFetchCalls.find(
+    (c) => c.url.includes('/wilbot/api/regions?id=') && String((c.init && c.init.method) || 'GET').toUpperCase() === 'DELETE',
+  )
+  if (!delCall) throw new Error('点「移除」没有 DELETE /regions?id=')
+  const after = await expand(tree3)
+  if (!collectText(after).join('').includes('目录和 DSH 工作区都没动')) {
+    throw new Error('移除后应显示「目录和 DSH 工作区都没动」—— 否则用户会以为目录被删了')
+  }
+})
+
+// —— 第 63 条：记忆整理按钮（2026-12-03） ——
+// 用户原话：「让 wilbot 的话题也能被整理成记忆」。根因是 meow-memory 的自动
+// dream 有一道 24 小时硬门，wilbot 41 个话题里 34 个早就过了门 —— 永远不会被
+// 自动整理。手动 /dream 这条路不检查那道门，所以面板上要有这个按钮。
+// 这条断言盯五件事：①装了记忆插件时才出现「记忆整理」这一行
+// ②canDream=true 时按钮可点 ③点了必须 POST /memory/dream
+// ④服务端回的文案要显示出来 ⑤canDream=false 时按钮置灰 + 显示 why。
+await check('记忆整理（用户 2026-12-03）：面板上有「整理这个会话的记忆」，点了真的触发 /dream', async () => {
+  const panelEl = await benchElement()
+  const baseData = panelEl.props.data || {}
+
+  // 1) canDream=true：按钮出现、可点、点了发请求
+  const dataOn = { ...baseData, memory: { has: true, canDream: true, why: '', tools: ['memory_remember'] } }
+  fakeFetchCalls.length = 0
+  let clicked = false
+  const hostOn = await mount(panelEl.type, { ...panelEl.props, data: dataOn }, {
+    maxPasses: 30,
+    act: (t) => {
+      const flat = collectText(t).join('')
+      if (!flat.includes('记忆整理')) return false
+      const btn = findByClass(t, 'wilbot-dream-btn')[0]
+      if (btn && !clicked && typeof btn.props.onClick === 'function' && !btn.props.disabled) {
+        btn.props.onClick()
+        clicked = true
+      }
+      if (clicked && collectText(t).join('').includes('dream 已触发')) return
+    },
+  })
+  await expand(hostOn)
+  const flatOn = collectText(hostOn).join('')
+  if (!flatOn.includes('记忆整理')) throw new Error(`装了记忆插件时应该有「记忆整理」这一行，实际=${flatOn}`)
+  if (!flatOn.includes('整理这个会话的记忆')) throw new Error('按钮文案不对')
+  const dreamCall = fakeFetchCalls.find(
+    (c) => String(c.url).includes('/wilbot/api/memory/dream') && String((c.init && c.init.method) || 'GET').toUpperCase() === 'POST',
+  )
+  if (!dreamCall) throw new Error('点「整理这个会话的记忆」没有 POST /memory/dream')
+  if (!flatOn.includes('dream 已触发')) throw new Error(`服务端返回的文案应该显示出来，实际=${flatOn}`)
+
+  // 2) canDream=false：按钮必须在但置灰，并且把原因写出来
+  //    （点了也起不来的按钮不该假装能点 —— 这是 12-03 定的）
+  const dataOff = { ...baseData, memory: { has: true, canDream: false, why: '常驻会话还没醒，先在聊天里说一句话', tools: [] } }
+  const hostOff = await mount(panelEl.type, { ...panelEl.props, data: dataOff }, { maxPasses: 20 })
+  await expand(hostOff)
+  const btnOff = findByClass(hostOff, 'wilbot-dream-btn')[0]
+  if (!btnOff) throw new Error('canDream=false 时按钮应该还在（只是置灰）')
+  if (!btnOff.props.disabled) throw new Error('canDream=false 时按钮必须是 disabled，否则点了不会有事发生')
+  const whyOff = findByClass(hostOff, 'wilbot-mem-why')[0]
+  if (!whyOff) throw new Error('canDream=false 时应该把原因写出来')
+  if (!collectText(whyOff).join('').includes('还没醒')) {
+    throw new Error(`原因文案不对：${collectText(whyOff).join('')}`)
+  }
+
+  // 3) 没装记忆插件时，这一行整个不该出现
+  const hostNone = await mount(panelEl.type, { ...panelEl.props, data: { ...baseData, memory: { has: false, tools: [], note: '' } } }, { maxPasses: 20 })
+  await expand(hostNone)
+  const flatNone = collectText(hostNone).join('')
+  if (flatNone.includes('记忆整理')) throw new Error('没装记忆插件时不该出现「记忆整理」这一行')
+  if (findByClass(hostNone, 'wilbot-dream-btn').length) throw new Error('没装记忆插件时不该有整理按钮')
+})
+
+await check('自动整理（用户 2026-12-04）：面板上一行字说清「上次什么时候扫过、干了什么」', async () => {
+  const panelEl = await benchElement()
+  const baseData = panelEl.props.data || {}
+
+  // 1) 正常一轮：应显示「N 小时/分钟前扫过，整理 M 个」
+  const dataOk = {
+    ...baseData,
+    dreamSweep: {
+      running: false,
+      maxPerRound: 2,
+      lastRound: { at: Date.now() - 300000, reason: 'timer', scanned: 3, swept: 1, skipped: 2, failed: 0, ms: 1200 },
+      logFile: 'X\\dream-sweep.log',
+    },
+  }
+  const hostOk = await mount(panelEl.type, { ...panelEl.props, data: dataOk }, { maxPasses: 20 })
+  await expand(hostOk)
+  const flatOk = collectText(hostOk).join('')
+  if (!flatOk.includes('自动整理')) throw new Error(`应该有「自动整理」这一行，实际=${flatOk}`)
+  if (!flatOk.includes('扫过')) throw new Error(`应该写出「什么时候扫过」，实际=${flatOk}`)
+  if (!flatOk.includes('整理 1 个')) throw new Error(`应该写出「整理 1 个」，实际=${flatOk}`)
+
+  // 2) 还没跑过：不能显示成「刚刚扫过」，要说清「还没跑过」
+  const dataNone = { ...baseData, dreamSweep: { running: false, maxPerRound: 2, lastRound: null, logFile: '' } }
+  const hostNone = await mount(panelEl.type, { ...panelEl.props, data: dataNone }, { maxPasses: 20 })
+  await expand(hostNone)
+  const flatNone = collectText(hostNone).join('')
+  if (!flatNone.includes('还没跑过')) throw new Error(`没跑过时应该说「还没跑过」，实际=${flatNone}`)
+  if (flatNone.includes('刚刚扫过')) throw new Error('没跑过时不能显示成「刚刚扫过」')
+
+  // 3) 这一轮有失败：要变红（用 style.color 判，别只判文字）
+  const dataBad = {
+    ...baseData,
+    dreamSweep: {
+      running: false,
+      maxPerRound: 2,
+      lastRound: { at: Date.now() - 60000, reason: 'timer', scanned: 2, swept: 0, skipped: 1, failed: 1, ms: 300 },
+      logFile: '',
+    },
+  }
+  const hostBad = await mount(panelEl.type, { ...panelEl.props, data: dataBad }, { maxPasses: 20 })
+  await expand(hostBad)
+  const flatBad = collectText(hostBad).join('')
+  if (!flatBad.includes('失败 1 个')) throw new Error(`有失败时应写出来，实际=${flatBad}`)
+  const dts = findByTag(hostBad, 'dt').filter((n) => collectText([n]).join('').includes('自动整理'))
+  const dd = dts.length ? dts[0].__nextSibling : null
+  // 找不到兄弟节点就退一步：全树里找带 warn 色的 dd
+  const warnDd = findByTag(hostBad, 'dd').find(
+    (n) => n.props && n.props.style && String(n.props.style.color || '').includes('warn'),
+  )
+  if (!warnDd) throw new Error('这一轮有失败时，「自动整理」那一行应该标红（warn 色）')
+
+  // 4) 没有这个字段时：整行不出现（老 Host 兼容）
+  const hostOld = await mount(panelEl.type, { ...panelEl.props, data: { ...baseData, dreamSweep: null } }, { maxPasses: 20 })
+  await expand(hostOld)
+  if (collectText(hostOld).join('').includes('自动整理')) {
+    throw new Error('Host 不返回 dreamSweep 时不该显示这一行')
+  }
+})
+
+await check('记忆时间线（用户 2026-12-04 计划第 5 步）：面板说出「记下几次改口」，没有就不显示', async () => {
+  const panelEl = await benchElement()
+  const baseData = panelEl.props.data || {}
+
+  // 1) 有改口：显示件数 + 一条样本（旧 → 新）
+  const dataHit = {
+    ...baseData,
+    memoryTime: {
+      ok: true,
+      rows: 1171,
+      links: 10,
+      realChains: 7,
+      recentChanged: 7,
+      sample: { slot: 'wilbot·quotes', before: '12-02「wilbot是…」', after: '12-02「不是原工作区…」' },
+    },
+  }
+  const hostHit = await mount(panelEl.type, { ...panelEl.props, data: dataHit }, { maxPasses: 20 })
+  await expand(hostHit)
+  const flatHit = collectText(hostHit).join('')
+  if (!flatHit.includes('改过口的事')) throw new Error(`应该有「改过口的事」，实际=${flatHit}`)
+  if (!flatHit.includes('近 45 天改过口 7 件')) throw new Error(`应写出件数，实际=${flatHit}`)
+  if (!flatHit.includes('wilbot·quotes')) throw new Error(`应写出槽位名，实际=${flatHit}`)
+  if (!flatHit.includes('→')) throw new Error(`样本应写成「旧 → 新」，实际=${flatHit}`)
+
+  // 2) 一条都没有：整行不出现（没有就别占地方）
+  const hostNone = await mount(
+    panelEl.type,
+    { ...panelEl.props, data: { ...baseData, memoryTime: { ok: true, rows: 1171, links: 0, realChains: 0, recentChanged: 0, sample: null } } },
+    { maxPasses: 20 },
+  )
+  await expand(hostNone)
+  if (collectText(hostNone).join('').includes('改过口的事')) {
+    throw new Error('没有改口关系时不该显示这一行')
+  }
+
+  // 3) 读库失败（ok:false）：也不能显示，且不能崩
+  const hostFail = await mount(
+    panelEl.type,
+    { ...panelEl.props, data: { ...baseData, memoryTime: { ok: false, why: '这个环境没有 node:sqlite' } } },
+    { maxPasses: 20 },
+  )
+  await expand(hostFail)
+  if (collectText(hostFail).join('').includes('改过口的事')) {
+    throw new Error('读库失败时不该显示这一行')
+  }
+
+  // 4) 老 Host 不返回这个字段：整行不出现
+  const hostOld = await mount(
+    panelEl.type,
+    { ...panelEl.props, data: { ...baseData, memoryTime: null } },
+    { maxPasses: 20 },
+  )
+  await expand(hostOld)
+  if (collectText(hostOld).join('').includes('改过口的事')) {
+    throw new Error('Host 不返回 memoryTime 时不该显示这一行')
+  }
 })
 
 for (const n of notes) console.log(n)

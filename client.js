@@ -48,6 +48,9 @@ WILBOT_MODULE_LOADER.load({
     // 侧栏图标 id 与 main 面板 key：两者必须相同。
     const PANEL_ID = 'wilbot'
     const CSS_TAG = 'wilbot.panel.css'
+    // 原生侧栏隐藏名单的样式标签（用户 2026-12-02 点单）。单独一份、内容动态生成，
+    // 因为要按 session id 逐条拼选择器；面板样式那份是静态的，不该混在一起。
+    const HIDE_CSS_TAG = 'wilbot.hide-sessions.css'
 
     /* ==================================================================== */
     /* 样式                                                                  */
@@ -183,6 +186,42 @@ WILBOT_MODULE_LOADER.load({
   cursor: pointer;
 }
 .wilbot-mini-link:hover { color: var(--dsw-alias-state-business-primary); text-decoration: underline; }
+
+/* 记忆整理（用户 2026-12-03）：一个和 .wilbot-mini-link 同款的小文字按钮，
+   但**不复用它的 class** —— .wilbot-mini-link 是「打开原生界面」那唯一入口的标记，
+   冒烟靠它计数，混用会让断言数错（头像行那次已经吃过一次亏）。 */
+.wilbot-mem-dd {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+.wilbot-mem-btn {
+  appearance: none;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.wilbot-mem-btn:hover:not(:disabled) {
+  color: var(--dsw-alias-state-business-primary);
+  text-decoration: underline;
+}
+.wilbot-mem-btn:disabled { opacity: 0.5; cursor: default; }
+.wilbot-mem-why {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wilbot-mem-msg {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-business-primary);
+  word-break: break-all;
+}
 
 /* 备份块底部那两行还原痕迹。极小、灰、只放最近两条，不抢「状态」的位置。 */
 .wilbot-backup-logs {
@@ -1569,6 +1608,13 @@ WILBOT_MODULE_LOADER.load({
   position: fixed;
   z-index: 60;
   min-width: 132px;
+  /* 2026-12-01 用户：「我在话题这右键，但是下面的界面被挡住了，我希望右键点出来的
+     界面也可以上下滑动」。原来这里只有一个 min-width，没有高度上限也没有滚动条，
+     菜单一长就直接画到视口外面（fixed 定位，父级的 overflow 裁不到，只能靠这里挡）。
+     现在：最高 300px / 不超过视口 60%，超了就自己滚。 */
+  max-height: min(60vh, 300px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;
@@ -1650,6 +1696,53 @@ WILBOT_MODULE_LOADER.load({
 .wilbot-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 18px 20px; }
 .wilbot-pane { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
 .wilbot-note { color: var(--dsw-alias-label-tertiary); font-size: var(--dsh-content-font-size-secondary, 13px); }
+
+/* ---- 延伸端（用户 2026-12-02：wilbot 是更高一层，原工作区是它伸出去的一端） ---- */
+.wilbot-reg-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.wilbot-reg {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-secondary, rgb(0 0 0 / 0.1));
+  background: var(--dsw-alias-bg-layer-1);
+  transition: border-color var(--wilbot-dur-fast) var(--wilbot-ease), box-shadow var(--wilbot-dur-fast) var(--wilbot-ease);
+}
+.wilbot-reg:hover { border-color: var(--dsw-alias-border-primary, rgb(0 0 0 / 0.2)); box-shadow: var(--wilbot-shadow-pop); }
+.wilbot-reg-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.wilbot-reg-name { font-size: 13.5px; font-weight: 600; color: var(--dsw-alias-label-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wilbot-reg-badge {
+  flex: none; font-size: 10px; line-height: 1; padding: 3px 6px; border-radius: 999px;
+  color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-interactive-bg-hover);
+}
+.wilbot-reg-badge[data-ok='true'] { color: var(--dsw-alias-state-success-primary, #2e8b57); }
+.wilbot-reg-badge[data-ok='false'] { color: var(--dsw-alias-state-warn-primary); }
+.wilbot-reg-path { font-size: 11px; color: var(--dsw-alias-label-tertiary); word-break: break-all; font-family: var(--dsh-font-mono, ui-monospace, monospace); }
+.wilbot-reg-note { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.wilbot-reg-recent { font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
+.wilbot-reg-acts { display: flex; gap: 6px; margin-top: 2px; }
+.wilbot-reg-btn {
+  appearance: none; border: none; cursor: pointer; font-family: inherit;
+  font-size: 11.5px; padding: 4px 9px; border-radius: 6px;
+  color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-interactive-bg-hover);
+}
+.wilbot-reg-btn:hover { color: var(--dsw-alias-label-primary); }
+.wilbot-reg-btn[data-danger='true']:hover { color: var(--dsw-alias-state-error-primary, #c0392b); }
+.wilbot-reg-form { display: grid; grid-template-columns: 92px 1fr; gap: 8px 10px; align-items: center; }
+.wilbot-reg-form label { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.wilbot-reg-form input {
+  width: 100%; box-sizing: border-box; font-family: inherit; font-size: 12.5px;
+  padding: 6px 8px; border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-secondary, rgb(0 0 0 / 0.12));
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-primary);
+}
+.wilbot-reg-form input:focus { outline: none; border-color: var(--dsw-alias-brand-primary); }
+.wilbot-reg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.wilbot-reg-chip {
+  appearance: none; cursor: pointer; font-family: inherit; font-size: 11.5px;
+  padding: 4px 9px; border-radius: 999px; border: none;
+  color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-interactive-bg-hover);
+}
+.wilbot-reg-chip:hover { color: var(--dsw-alias-state-business-primary); }
 .wilbot-card {
   display: flex;
   align-items: flex-start;
@@ -2022,6 +2115,243 @@ WILBOT_MODULE_LOADER.load({
 
     /** GET 版：/persona、/backup/list 这类只读接口用。 */
     const getApi = (path) => callApi(path, { method: 'GET' })
+
+    /* ---------------- 原生侧栏隐藏名单（用户 2026-12-02 点单） ---------------- */
+
+    /**
+     * 把要藏的 session 拼成一段 CSS。
+     *
+     * 依据（读 app.asar 里的 ui-workspace-client 确认过）：
+     *   会话行  `data-row-key="session:<sessionId>"`（SessionNodeItem）
+     *   分组行  `data-row-key="workspace:<工作区 key>"`，未分组是空串
+     * 所以我们只认 session: 前缀，永远不会误伤分组标题。
+     *
+     * 为什么用 CSS 而不是去改 DSH：数据层那三条路都走不通（归档会让会话跑不了
+     * 模型步；attachSession 要求 cwd 严格等于 workspace.path；改 asar 升级即覆盖）。
+     * 这条最温和 —— DSH 哪天改了 DOM，结果是「那几行又冒出来」，不会坏别的东西。
+     */
+    function buildHideCss(ids) {
+      const list = Array.isArray(ids) ? ids : []
+      // session id 由 Host 生成，带连字符；这里再收一次口，避免拼出奇怪的属性选择器。
+      const safe = list
+        .filter((id) => typeof id === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(id))
+        .map((id) => `[data-row-key="session:${id}"]`)
+      if (safe.length === 0) return ''
+      return [
+        '/* 用户 2026-12-02：wilbot 是更高一层的区域，不该在原生工作区列表里再出现一份。 */',
+        `${safe.join(',\n')} { display: none !important; }`,
+      ].join('\n')
+    }
+
+    /**
+     * 当前生效的隐藏名单（Host 侧 `GET /session` 的 `hiddenSessionIds`）。
+     * 放模块级而不是组件 state：这份名单只影响一条 <style>，不需要触发重渲染，
+     * 每多一个 state 就多一次父组件重渲染 → 子组件重建的风险（2026-11-25 的死循环）。
+     */
+    let HIDDEN_SESSION_IDS = []
+
+    // 侧栏 DOM 的观察器（用户 2026-12-02）。只用来在侧栏重画后补一次「未分组」的收拾，
+    // 不修改 DOM 结构，所以不会招来无限回调。
+    let hideObserver = null
+
+    /** 名单变了就重画 CSS，返回实际生效条数（面板自检用）。 */
+    function refreshHideCss() {
+      return applyHideCss(HIDDEN_SESSION_IDS)
+    }
+
+    /** 新建话题后立刻把它加进名单，不用等重新拉 /session。 */
+    function rememberHiddenSession(id) {
+      if (!id || HIDDEN_SESSION_IDS.includes(id)) return
+      HIDDEN_SESSION_IDS = HIDDEN_SESSION_IDS.concat([id])
+      syncHiddenRows()
+    }
+
+    /** 删掉话题后把它移出名单，否则选择器会一直挂着一个不存在的 id。 */
+    function forgetHiddenSession(id) {
+      if (!id) return
+      const next = HIDDEN_SESSION_IDS.filter((x) => x !== id)
+      if (next.length === HIDDEN_SESSION_IDS.length) return
+      HIDDEN_SESSION_IDS = next
+      syncHiddenRows()
+    }
+
+    /**
+     * 行藏掉之后，「未分组」那个分组标题会孤零零挂在侧栏上（DSH 是按数据层的
+     * stray 分组，它不知道我们把这些行藏了）。用户 2026-12-02 抱怨的就是这一块，
+     * 所以这里补一手：未分组底下剩下的会话如果全在名单里，就把分组标题也一起藏掉。
+     *
+     * 只做「藏」不「删」：一旦名单变了（新建了别的东西），下一次 sweep 会把标题放回来。
+     * 用 getAttribute 而不是读计算样式 —— 假的 DOM（冒烟）里没有 getComputedStyle，
+     * 而名单是我们自己算的，比问浏览器更确定。
+     */
+    function sweepUngrouped() {
+      if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false
+      let rows
+      try {
+        rows = Array.prototype.slice.call(document.querySelectorAll('[data-row-key]'))
+      } catch {
+        return false
+      }
+      if (!rows.length) return false
+      const keyOf = (el) => {
+        try {
+          return typeof el.getAttribute === 'function' ? String(el.getAttribute('data-row-key') || '') : ''
+        } catch {
+          return ''
+        }
+      }
+      const hideSet = new Set(HIDDEN_SESSION_IDS)
+      let changed = false
+      // 双保险：CSS 那条 <style> 已经能把行藏掉，但万一它没生效（样式被后加载的
+      // 规则盖掉、或者宿主哪天改成 shadow root），这里再按 DOM 直接把 display 关掉。
+      // 两条路都失效的可能性很低，而一旦失效用户看到的就是「怎么没变」。
+      for (let i = 0; i < rows.length; i += 1) {
+        const k = keyOf(rows[i])
+        if (k.indexOf('session:') !== 0) continue
+        const id = k.slice('session:'.length)
+        if (!hideSet.has(id)) continue
+        try {
+          if (rows[i].style.display !== 'none') {
+            rows[i].style.display = 'none'
+            changed = true
+          }
+        } catch {}
+      }
+      for (let i = 0; i < rows.length; i += 1) {
+        const head = rows[i]
+        if (keyOf(head) !== 'workspace:') continue // 未分组 = key 为空串
+        // 往下数这个分组的会话行，撞到下一个分组标题就停
+        const kids = []
+        for (let j = i + 1; j < rows.length; j += 1) {
+          const k = keyOf(rows[j])
+          if (k.indexOf('session:') !== 0) break
+          kids.push(k.slice('session:'.length))
+        }
+        const allHidden = kids.length > 0 && kids.every((id) => hideSet.has(id))
+        try {
+          if (allHidden) {
+            head.style.display = 'none'
+            changed = true
+          } else if (head.style.display === 'none') {
+            head.style.display = ''
+          }
+        } catch {}
+      }
+      return changed
+    }
+
+    /** 每次名单或 DOM 变动后：先画 CSS，再收拾「未分组」标题。都吞异常。 */
+    function syncHiddenRows() {
+      try {
+        refreshHideCss()
+      } catch {}
+      try {
+        sweepUngrouped()
+      } catch {}
+    }
+
+    /**
+     * 给面板自检用的状态：名单几条、DOM 里有没有 data-row-key 这种行。
+     *
+     * 刻意只报这两个数，不去判断「某一行到底藏没藏」——
+     * 判断那个要 getComputedStyle，而它在真机上又有层叠/继承的坑，
+     * 报错了反而误导。domSeen === 0 就足够说明「选择器对不上」了。
+     */
+    function hideStats() {
+      let domSeen = 0
+      try {
+        if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+          domSeen = document.querySelectorAll('[data-row-key]').length
+        }
+      } catch {}
+      return { ids: HIDDEN_SESSION_IDS.length, domSeen }
+    }
+
+    /**
+     * 盯住侧栏，DSH 自己重画（展开/折叠/新建）之后补一次收拾。
+     *
+     * 独立成函数是因为有两个入口：插件 apply 时（用户可能压根不进 wilbot 页）
+     * 和 WilbotPage 挂载时（那时才拿到权威名单）。
+     */
+    function ensureHideObserver() {
+      if (hideObserver) return
+      if (typeof document === 'undefined' || typeof MutationObserver !== 'function') return
+      if (!document.body) return
+      try {
+        // 观察整棵 body 而不是「侧栏容器」：侧栏很容易被 DSH 整个换掉（切分组、
+        // 展开折叠、换了工作区），容器一换，挂在旧容器上的观察器就永远收不到消息，
+        // 而这正是「过一会儿又冒出来」的来源。整棵 body 广一点，但这回调很轻
+        // （只扫一遍带 data-row-key 的行），而且被下面的节流兜住。
+        hideObserver = new MutationObserver(() => {
+          try {
+            scheduleSync()
+          } catch {}
+        })
+        hideObserver.observe(document.body, { childList: true, subtree: true })
+      } catch {}
+    }
+
+    // 节流：DOM 抖动很密，一帧最多补一次，避免观察器回调里再触发自己。
+    let syncPending = false
+    function scheduleSync() {
+      if (syncPending) return
+      syncPending = true
+      const run = () => {
+        syncPending = false
+        try {
+          syncHiddenRows()
+        } catch {}
+      }
+      try {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run)
+        else {
+          const tick = (typeof window !== 'undefined' && window.setTimeout) || setTimeout
+          tick(run, 60)
+        }
+      } catch {
+        run()
+      }
+    }
+
+    /**
+     * 从 Host 拉权威名单并落地。
+     *
+     * 2026-12-02 修：原来只在 WilbotPage 挂载时拉，于是「刷新后没进 wilbot 页」就等于
+     * 名单永远是空的 —— 用户报「怎么没变」就是这个。侧栏那几行和 wilbot 页有没有打开
+     * 毫无关系，所以 apply 阶段就得自己拉一次。
+     */
+    async function loadHiddenSessions() {
+      try {
+        const saved = await callApi('/session')
+        if (!saved || !Array.isArray(saved.hiddenSessionIds)) return false
+        HIDDEN_SESSION_IDS = saved.hiddenSessionIds.slice()
+        syncHiddenRows()
+        ensureHideObserver()
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    function applyHideCss(ids) {
+      const text = buildHideCss(ids)
+      if (typeof document === 'undefined') return 0
+      let style =
+        typeof document.querySelector === 'function'
+          ? document.querySelector(`style[data-plugin-css="${HIDE_CSS_TAG}"]`)
+          : null
+      if (!text) {
+        if (style) style.remove()
+        return 0
+      }
+      if (!style) {
+        style = document.createElement('style')
+        style.setAttribute('data-plugin-css', HIDE_CSS_TAG)
+        if (document.head) document.head.appendChild(style)
+      }
+      style.textContent = text
+      return String(text).split('[data-row-key=').length - 1
+    }
 
     function pad2(n) {
       return String(n).padStart(2, '0')
@@ -3607,11 +3937,80 @@ WILBOT_MODULE_LOADER.load({
       onBackdropRemove,
       personaInfo,
       onPersonaSaved,
+      hiddenState,
     }) {
       const cwd = (data && data.cwd) || ''
       // 记忆插件有没有装（2026-11-28）：没装记忆插件时，近况里只会告诉她
       // 「你现在没有跨会话记忆」，面板上也标一句，免得用户以为它记得。
       const memInfo = (data && data.memory) || null
+      // 自动整理的自查（2026-12-04）：跑过几轮、整理了几个。
+      // 只显示「最近一次扫过是什么时候、这一轮干了什么」，正常时一行字，
+      // 异常（比如一直 failed）才变红 —— 平时不该占地方。
+      const sweepInfo = (data && data.dreamSweep) || null
+      const sweepLine = (() => {
+        if (!sweepInfo) return ''
+        const last = sweepInfo.lastRound || null
+        if (!last) return '还没跑过（启动 30 秒后会先扫一次）'
+        const ago = (() => {
+          const ms = Date.now() - Number(last.at || 0)
+          if (!Number.isFinite(ms) || ms < 0) return ''
+          if (ms < 60 * 1000) return '刚刚'
+          if (ms < 60 * 60 * 1000) return `${Math.floor(ms / 60000)} 分钟前`
+          if (ms < 24 * 60 * 60 * 1000) return `${Math.floor(ms / 3600000)} 小时前`
+          return `${Math.floor(ms / 86400000)} 天前`
+        })()
+        const parts = []
+        if (ago) parts.push(`${ago}扫过`)
+        if (last.swept > 0) parts.push(`整理 ${last.swept} 个`)
+        if (last.skipped > 0) parts.push(`跳过 ${last.skipped} 个`)
+        if (last.failed > 0) parts.push(`失败 ${last.failed} 个`)
+        return parts.join('，') || '扫过了，没有需要整理的'
+      })()
+      const sweepBad = !!(sweepInfo && sweepInfo.lastRound && sweepInfo.lastRound.failed > 0)
+      /*
+       * 记忆时间线（2026-12-04 计划第 5 步）：显示「记忆里已经记下几次改口」。
+       *
+       * 刻意只显示一句计数 + 一个样本，不做成时间线浏览器 ——
+       * 那是诊断工具，不是每天要看的东西。要看全的去 /wilbot/api/memory/timeline。
+       */
+      const timeInfo = (data && data.memoryTime) || null
+      const timeLine = (() => {
+        if (!timeInfo || timeInfo.ok !== true) return ''
+        const n = Number(timeInfo.recentChanged || 0)
+        if (!n) return `记忆里 ${timeInfo.rows || 0} 条，没发现最近改过口的事`
+        const sample = timeInfo.sample
+        if (!sample) return `记忆里 ${timeInfo.rows || 0} 条，近 45 天改过口 ${n} 件`
+        const bits = [`近 45 天改过口 ${n} 件`]
+        if (sample.before) bits.push(`${sample.slot}：${sample.before} → ${sample.after}`)
+        else bits.push(`${sample.slot}：${sample.after}`)
+        return bits.join('｜')
+      })()
+      /*
+       * 记忆整理（用户 2026-12-03：「让 wilbot 的话题也能被整理成记忆」）。
+       *
+       * 为什么要有这个按钮：meow-memory 的自动 dream 有一道 24 小时硬门，
+       * 而 wilbot 那 41 个话题里有 34 个早就过了 24 小时 —— 它们永远不会被
+       * 自动整理。手动 /dream 这条路径不检查那道门，所以只能由人点一下。
+       *
+       * 点完这个请求，服务端调的是官方 `commands.execute(agent, '/dream')`，
+       * 也就是和你在输入框里敲 `/dream` 完全同一条路。
+       */
+      const doDream = async () => {
+        if (dreamBusy) return
+        setDreamBusy(true)
+        setDreamMsg('')
+        try {
+          const r = await callApi('/memory/dream', { method: 'POST', body: '{}' })
+          const text = String((r && r.text) || '').trim()
+          setDreamMsg(text || '整理已经开始了，几分钟后刷新看看')
+        } catch (e) {
+          setDreamMsg(`没点成：${String((e && e.message) || e)}`)
+        } finally {
+          setDreamBusy(false)
+          // 起来之后面板拉一次，让状态行能看到「整理中」。
+          if (typeof onRefresh === 'function') void onRefresh()
+        }
+      }
       // 备份状态不再显示（用户 2026-11-20：「我不想在面板里看见这个了」）。
       // `data.backup` / `data.backupLogs` 接口照旧返回，需要时去 /wilbot/api/backup 看。
       // 右键菜单：{ id, x, y }，同时只开一个。坐标是视口的 fixed 定位。
@@ -3624,6 +4023,10 @@ WILBOT_MODULE_LOADER.load({
       const [avatarBusy, setAvatarBusy] = useState('')
       // 背景上传中（换图要读几 MB 的 base64 + 落盘，按钮上要能看见在忙）
       const [backdropBusy, setBackdropBusy] = useState(false)
+      // 记忆整理（2026-12-03）：点一下触发一次 /dream。
+      // dream 要跑几分钟，所以这里只管「请求发出去了没」，结果靠 onRefresh 轮询看。
+      const [dreamBusy, setDreamBusy] = useState(false)
+      const [dreamMsg, setDreamMsg] = useState('')
 
       useEffect(() => {
         if (!menu) return undefined
@@ -3646,11 +4049,39 @@ WILBOT_MODULE_LOADER.load({
         }
       }, [menu])
 
+      // 右键菜单的落点：2026-12-01 用户反馈「下面的界面被挡住了」。
+      // CSS 已经给了 max-height + overflow-y（长了能滚），但位置本身也得躲开窗口边：
+      //   ① 右边放不下就向左挪；
+      //   ② 下面放不下就翻到鼠标上方；
+      //   ③ 最后再按「落点到窗口底还剩多少」算一个 maxHeight，保证永远不越界
+      //      —— 菜单有几项是写死的，但写死的数字以后还会变，不能靠估。
+      const MENU_EST_HEIGHT = 132
+      const MENU_EST_WIDTH = 168
+      const MENU_GAP = 8
+      const clampMenuPos = (rawX, rawY) => {
+        const vw = typeof window !== 'undefined' && Number(window.innerWidth) > 0 ? Number(window.innerWidth) : 0
+        const vh = typeof window !== 'undefined' && Number(window.innerHeight) > 0 ? Number(window.innerHeight) : 0
+        let x = Number(rawX) || 0
+        let y = Number(rawY) || 0
+        if (vw > 0) {
+          if (x + MENU_EST_WIDTH + MENU_GAP > vw) x = x - MENU_EST_WIDTH
+          if (x < MENU_GAP) x = MENU_GAP
+        }
+        if (vh > 0) {
+          const spaceBelow = vh - y - MENU_GAP
+          const spaceAbove = y - MENU_GAP
+          if (spaceBelow < MENU_EST_HEIGHT && spaceAbove > spaceBelow) y = y - MENU_EST_HEIGHT
+          if (y < MENU_GAP) y = MENU_GAP
+        }
+        let maxH = 0
+        if (vh > 0) maxH = Math.max(80, vh - y - MENU_GAP)
+        return { x, y, maxH }
+      }
+
       const openMenu = (e, id) => {
         if (e && typeof e.preventDefault === 'function') e.preventDefault()
-        const x = Number(e && e.clientX) || 0
-        const y = Number(e && e.clientY) || 0
-        setMenu({ id, x, y })
+        const pos = clampMenuPos(Number(e && e.clientX) || 0, Number(e && e.clientY) || 0)
+        setMenu({ id, x: pos.x, y: pos.y, maxH: pos.maxH })
       }
 
       const startRename = (t) => {
@@ -3745,6 +4176,100 @@ WILBOT_MODULE_LOADER.load({
                       title: '这台机器没装记忆插件（meow-memory 之类）。装一个之后她才能真的跨会话记住你。',
                     },
                     '没装记忆插件',
+                  )
+                : null,
+              /*
+               * 装着记忆插件时，给一条「整理记忆」的出路（2026-12-03）。
+               *
+               * 为什么需要：自动整理的 24 小时门把老话题全挡住了，
+               * wilbot 里 41 个话题有 34 个永远不会被自动整理。
+               * 手动这条路不检查那道门，所以得有个按钮。
+               *
+               * canDream=false 时按钮置灰并把 why 写成 title —— 
+               * 点了也起不来的按钮不该假装能点。
+               */
+              memInfo && memInfo.has === true
+                ? h('dt', null, '记忆整理')
+                : null,
+              memInfo && memInfo.has === true
+                ? h(
+                    'dd',
+                    { className: 'wilbot-mem-dd' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'wilbot-mem-btn wilbot-dream-btn',
+                        disabled: dreamBusy || !memInfo.canDream,
+                        title: memInfo.canDream
+                          ? '把当前话题的聊天记录整理进记忆库（和你在输入框里敲 /dream 一样）'
+                          : `现在点不了：${memInfo.why || '条件不满足'}`,
+                        onClick: () => void doDream(),
+                      },
+                      dreamBusy ? '正在触发…' : '整理这个会话的记忆',
+                    ),
+                    memInfo.canDream ? null : h('span', { className: 'wilbot-mem-why' }, memInfo.why || ''),
+                    dreamMsg ? h('div', { className: 'wilbot-mem-msg' }, dreamMsg) : null,
+                  )
+                : null,
+              // 侧栏过滤（用户 2026-12-02）：只在「不放心」时才说一句，平时静默。
+              // 判据刻意留得粗 —— 见 hideStatsOf 里的注释：拿不到计算样式，
+              // 就不假装能精确判断「这一行到底藏没藏」。
+              // 自动整理（2026-12-04）：一行字说清「上次什么时候扫的、干了什么」。
+              // 平时安静；只有这一轮有失败才标红 —— 别让人天天看到一个红条。
+              sweepInfo
+                ? h('dt', null, '自动整理')
+                : null,
+              sweepInfo
+                ? h(
+                    'dd',
+                    {
+                      style: sweepBad ? { color: 'var(--dsw-alias-state-warn-primary)' } : undefined,
+                      title: sweepInfo.logFile
+                        ? `每 15 分钟一轮，每轮最多 ${sweepInfo.maxPerRound} 个。详细日志：${sweepInfo.logFile}`
+                        : '',
+                    },
+                    sweepLine,
+                  )
+                : null,
+              hiddenState && hiddenState.ids === 0
+                ? h('dt', null, '侧栏过滤')
+                : null,
+              hiddenState && hiddenState.ids === 0
+                ? h(
+                    'dd',
+                    {
+                      style: { color: 'var(--dsw-alias-state-warn-primary)' },
+                      title: '名单是空的。刷新一次页面（Ctrl+R）大概率就能好。',
+                    },
+                    '名单没拉到',
+                  )
+                : null,
+              hiddenState && hiddenState.ids > 0 && hiddenState.domSeen === 0
+                ? h('dt', null, '侧栏过滤')
+                : null,
+              hiddenState && hiddenState.ids > 0 && hiddenState.domSeen === 0
+                ? h(
+                    'dd',
+                    {
+                      style: { color: 'var(--dsw-alias-state-warn-primary)' },
+                      title: `名单里有 ${hiddenState.ids} 个会话，但一个 data-row-key 都没找到 —— 多半是 DSH 升级改了侧栏的行属性名，选择器失效了。`,
+                    },
+                    '规则没挂上',
+                  )
+                : null,
+              // 记忆时间线（2026-12-04）：一句话说清「记忆里有没有你改过口的事」。
+              // 只在真的推出了改口关系时才显示 —— 没有就整行不出现，别占地方。
+              timeInfo && timeInfo.ok === true && Number(timeInfo.recentChanged || 0) > 0
+                ? h('dt', null, '改过口的事')
+                : null,
+              timeInfo && timeInfo.ok === true && Number(timeInfo.recentChanged || 0) > 0
+                ? h(
+                    'dd',
+                    {
+                      title: `检出 ${timeInfo.links || 0} 条「新版本取代旧版本」的关系（共 ${timeInfo.realChains || 0} 条链）。完整时间线：/wilbot/api/memory/timeline`,
+                    },
+                    timeLine,
                   )
                 : null,
             ),
@@ -3993,10 +4518,18 @@ WILBOT_MODULE_LOADER.load({
           ),
         ),
         // 右键菜单本身：fixed 定位，点任何地方都关（mousedown 全局监听）。
+        // maxHeight 是 openMenu 按「落点到窗口底还剩多少」现算的，双保险：
+        // CSS 的 max-height: min(60vh,300px) 管常规情况，这里的行内值管贴边情况。
         menu && menuTopic
           ? h(
               'div',
-              { className: 'wilbot-menu', style: { left: `${menu.x}px`, top: `${menu.y}px` }, role: 'menu' },
+              {
+                className: 'wilbot-menu',
+                style: menu.maxH
+                  ? { left: `${menu.x}px`, top: `${menu.y}px`, maxHeight: `${menu.maxH}px` }
+                  : { left: `${menu.x}px`, top: `${menu.y}px` },
+                role: 'menu',
+              },
               h(
                 'button',
                 {
@@ -5074,6 +5607,10 @@ WILBOT_MODULE_LOADER.load({
           const next = await postApi('/session/topic', { sessionId, cwd })
           setRecord(next)
           setActiveId(sessionId)
+          // 新话题要立刻从原生侧栏消失（用户 2026-12-02 的要求：wilbot 是更高一层的
+          // 区域，不该在原生工作区列表里再出现一份）。Host 的 /session/topic 不回名单，
+          // 所以这里手动加一条，下次拉 /session 会覆盖成权威版本。
+          rememberHiddenSession(sessionId)
         } catch (e) {
           setError(String((e && e.message) || e))
         } finally {
@@ -5162,6 +5699,9 @@ WILBOT_MODULE_LOADER.load({
           try {
             const next = await postApi('/session/delete', { sessionId })
             setRecord(next)
+            // 会话已经删掉了，选择器里不该再留它的 id（留着只是白占字符，
+            // 但一旦 DSH 复用了同一个 id，就会把无辜的新会话也藏掉）。
+            forgetHiddenSession(sessionId)
             if (activeId === sessionId) {
               const fallback = next && next.mainSessionId ? next.mainSessionId : ''
               setActiveId(fallback)
@@ -5568,6 +6108,8 @@ WILBOT_MODULE_LOADER.load({
                 onAvatarChange: uploadAvatar,
                 onAvatarReset: resetAvatar,
                 onZoom: setZoom,
+                // 侧栏过滤自检（2026-12-02）：只在异常时报一句，正常不显示。
+                hiddenState: hideStats(),
                 // 背景（2026-11-25）：整页铺，设置仍放面板里，不占聊天区。
                 backdrop,
                 onBackdropChange: async (patch) => {
@@ -6484,6 +7026,284 @@ WILBOT_MODULE_LOADER.load({
       )
     }
 
+    /*
+     * 延伸端分区（用户 2026-12-02 点单）。
+     *
+     * 「wilbot 不是原工作区，是更高级的区域，原工作区是它伸出去的一端」——
+     * 所以这一页不是「工作区列表」，而是「我手下有哪几端、各自干什么、最近在那儿弄过什么」。
+     * 三个动作：加一条（顺手注册成 DSH 工作区，派生会话才会自动归组）、
+     * 改备注、从名单里移除（只移除名单，目录和工作区都不动）。
+     */
+    function RegionsPartition() {
+      const [state, setState] = useState({ loading: true, error: '', items: [], candidates: [] })
+      const [busy, setBusy] = useState(false)
+      const [form, setForm] = useState({ path: '', label: '', note: '', createWorkspace: true })
+      const [editId, setEditId] = useState('')
+      const [editNote, setEditNote] = useState('')
+
+      const load = useCallback(async () => {
+        try {
+          const data = await callApi('/regions')
+          // notice 要跨刷新留着：removeOne 先写它、紧接着 load() 会整块覆盖 state，
+          // 不显式带上就会「提示闪一下就没了」（冒烟第 62 条就是这么抓到的）。
+          setState((p) => ({
+            loading: false,
+            error: '',
+            items: Array.isArray(data?.items) ? data.items : [],
+            candidates: Array.isArray(data?.candidates) ? data.candidates : [],
+            notice: p.notice || '',
+          }))
+        } catch (e) {
+          setState((p) => ({
+            loading: false,
+            error: String((e && e.message) || e),
+            items: [],
+            candidates: [],
+            notice: p.notice || '',
+          }))
+        }
+      }, [])
+
+      useEffect(() => {
+        void load()
+      }, [load])
+
+      const add = useCallback(async () => {
+        const path = String(form.path || '').trim()
+        if (!path) {
+          setState((p) => ({ ...p, error: '目录不能为空' }))
+          return
+        }
+        setBusy(true)
+        try {
+          await postApi('/regions', {
+            path,
+            label: form.label,
+            note: form.note,
+            createWorkspace: form.createWorkspace !== false,
+          })
+          setForm({ path: '', label: '', note: '', createWorkspace: true })
+          setState((p) => ({ ...p, error: '' }))
+          await load()
+        } catch (e) {
+          setState((p) => ({ ...p, error: String((e && e.message) || e) }))
+        } finally {
+          setBusy(false)
+        }
+      }, [form, load])
+
+      const removeOne = useCallback(
+        async (id) => {
+          setBusy(true)
+          try {
+            const data = await callApi(`/regions?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+            setState((p) => ({ ...p, error: '', items: Array.isArray(data?.items) ? data.items : p.items }))
+            // Host 明确说了「目录和工作区都没动」，这句话得让人看见，否则会以为删掉了东西。
+            if (data && data.why) setState((p) => ({ ...p, notice: data.why }))
+            await load()
+          } catch (e) {
+            setState((p) => ({ ...p, error: String((e && e.message) || e) }))
+          } finally {
+            setBusy(false)
+          }
+        },
+        [load],
+      )
+
+      // 备注就地改：只发一次 POST（Host 侧按 path 去重后不新建，这里改成走 rename 语义太重，
+      // 干脆「删掉旧条目 + 用同样 path 重加」太脏 —— 所以 editNote 走的是同一个 POST：
+      // Host 发现 path 已存在会报 400，因此这里只允许改 label/note 的条目用下面的 saveNote。
+      const saveNote = useCallback(
+        async (item) => {
+          setBusy(true)
+          try {
+            await postApi('/regions/note', { id: item.id, label: item.label, note: editNote })
+            setEditId('')
+            setEditNote('')
+            await load()
+          } catch (e) {
+            setState((p) => ({ ...p, error: String((e && e.message) || e) }))
+          } finally {
+            setBusy(false)
+          }
+        },
+        [editNote, load],
+      )
+
+      const items = state.items || []
+      const candidates = state.candidates || []
+
+      return h(
+        'div',
+        { className: 'wilbot-scroll' },
+        h(
+          'div',
+          { className: 'wilbot-pane' },
+          state.error ? h('div', { className: 'wilbot-error', style: { margin: 0 } }, state.error) : null,
+          // 移除之后 Host 会回一句「目录和工作区都没动」—— 必须让人看见，
+          // 否则用户会以为点「移除」把目录删了（这功能最容易引起误会的一点）。
+          state.notice ? h('div', { className: 'wilbot-note', style: { margin: 0 } }, state.notice) : null,
+          h(
+            'div',
+            { className: 'wilbot-note' },
+            '延伸端 = 我手下能干活的目录。加一条之后，我派活时就能指名交给它，任务真在那个目录里跑，派生出来的会话会被 DSH 自动归进对应的分组 —— 你点开原生侧栏就能看到它躺在那儿。',
+          ),
+
+          // —— 新加一条 ——
+          h(
+            'div',
+            { className: 'wilbot-sec' },
+            h('div', { className: 'wilbot-sec-title' }, '加一条延伸端'),
+            h(
+              'div',
+              { className: 'wilbot-reg-form' },
+              h('label', { key: 'l1' }, '目录'),
+              h('input', {
+                key: 'i1',
+                type: 'text',
+                placeholder: 'F:\\Agent\\dsh总工作区\\问题修理',
+                className: 'wilbot-reg-input',
+                value: form.path,
+                onChange: (e) => setForm((p) => ({ ...p, path: e.target.value })),
+              }),
+              h('label', { key: 'l2' }, '名字'),
+              h('input', {
+                key: 'i2',
+                type: 'text',
+                placeholder: '问题修理（可省略，默认用目录名）',
+                value: form.label,
+                onChange: (e) => setForm((p) => ({ ...p, label: e.target.value })),
+              }),
+              h('label', { key: 'l3' }, '用途'),
+              h('input', {
+                key: 'i3',
+                type: 'text',
+                placeholder: '修 bug、查日志（可省略）',
+                value: form.note,
+                onChange: (e) => setForm((p) => ({ ...p, note: e.target.value })),
+              }),
+            ),
+            h(
+              'div',
+              { className: 'wilbot-reg-acts' },
+              h(
+                'button',
+                { type: 'button', className: 'wilbot-reg-btn wilbot-reg-add', disabled: busy, onClick: add },
+                busy ? '处理中…' : '加进来',
+              ),
+            ),
+            candidates.length
+              ? h(
+                  'div',
+                  null,
+                  h('div', { className: 'wilbot-note', style: { marginTop: '8px' } }, '或者从现有工作区里挑：'),
+                  h(
+                    'div',
+                    { className: 'wilbot-reg-chips' },
+                    candidates.map((c) =>
+                      h(
+                        'button',
+                        {
+                          key: c.path,
+                          type: 'button',
+                          className: 'wilbot-reg-chip',
+                          title: c.path,
+                          disabled: busy,
+                          onClick: () => setForm((p) => ({ ...p, path: c.path, label: p.label || c.label || '' })),
+                        },
+                        c.label || c.path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || c.path,
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+          ),
+
+          // —— 已有列表 ——
+          items.length === 0
+            ? h('div', { className: 'wilbot-note' }, state.loading ? '正在读取…' : '还没加过延伸端。')
+            : h(
+                'div',
+                { className: 'wilbot-reg-grid' },
+                items.map((it) =>
+                  h(
+                    'div',
+                    { key: it.id, className: 'wilbot-reg' },
+                    h(
+                      'div',
+                      { className: 'wilbot-reg-head' },
+                      h('span', { className: 'wilbot-reg-name' }, it.label || it.path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || it.path),
+                      h(
+                        'span',
+                        { className: 'wilbot-reg-badge', 'data-ok': it.groupingOk ? 'true' : 'false' },
+                        it.groupingOk ? `已归组 · ${it.sessionCount} 条会话` : '未注册成 DSH 工作区',
+                      ),
+                    ),
+                    h('div', { className: 'wilbot-reg-path' }, it.path),
+                    it.note ? h('div', { className: 'wilbot-reg-note' }, it.note) : null,
+                    it.recent && it.recent.length
+                      ? h(
+                          'div',
+                          { className: 'wilbot-reg-recent' },
+                          `最近在弄：${it.recent.map((x) => x.title || '未命名').join('、')}`,
+                        )
+                      : null,
+                    editId === it.id
+                      ? h(
+                          'div',
+                          { className: 'wilbot-reg-acts' },
+                          h('input', {
+                            type: 'text',
+                            value: editNote,
+                            placeholder: '用途备注',
+                            style: { flex: '1 1 auto' },
+                            onChange: (e) => setEditNote(e.target.value),
+                          }),
+                          h(
+                            'button',
+                            { type: 'button', className: 'wilbot-reg-btn', disabled: busy, onClick: () => saveNote(it) },
+                            '保存',
+                          ),
+                          h(
+                            'button',
+                            { type: 'button', className: 'wilbot-reg-btn', onClick: () => { setEditId(''); setEditNote('') } },
+                            '取消',
+                          ),
+                        )
+                      : h(
+                          'div',
+                          { className: 'wilbot-reg-acts' },
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'wilbot-reg-btn',
+                              onClick: () => {
+                                setEditId(it.id)
+                                setEditNote(it.note || '')
+                              },
+                            },
+                            '改备注',
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'wilbot-reg-btn',
+                              'data-danger': 'true',
+                              disabled: busy,
+                              onClick: () => removeOne(it.id),
+                            },
+                            '移除',
+                          ),
+                        ),
+                  ),
+                ),
+              ),
+        ),
+      )
+    }
+
     function ExternalPartition() {
       const [state, setState] = useState({ loading: true, error: '', data: null })
       const [busy, setBusy] = useState(false)
@@ -6688,7 +7508,18 @@ WILBOT_MODULE_LOADER.load({
         void (async () => {
           try {
             const saved = await callApi('/session')
-            if (!cancelled && saved && saved.backdrop) setBackdrop(saved.backdrop)
+            if (cancelled) return
+            if (saved && saved.backdrop) setBackdrop(saved.backdrop)
+            // 原生侧栏隐藏名单（用户 2026-12-02）：Host 已经把「常驻会话 + 所有话题」
+            // 派生好了，这里接住就立刻重画那条 <style>，不等用户去点刷新。
+            if (saved && Array.isArray(saved.hiddenSessionIds)) {
+              HIDDEN_SESSION_IDS = saved.hiddenSessionIds.slice()
+              syncHiddenRows()
+              // 侧栏由 DSH 自己渲染，随时可能因为展开/折叠/新建而重画。
+              // 观察器统一由 ensureHideObserver 管（apply 阶段也会调一次），
+              // 这里只保证它已经挂上。
+              ensureHideObserver()
+            }
           } catch {}
         })()
         return () => {
@@ -6710,6 +7541,7 @@ WILBOT_MODULE_LOADER.load({
       const tabs = useMemo(
         () => [
           { id: 'chat', label: '聊天' },
+          { id: 'regions', label: '延伸端' },
           { id: 'external', label: '对外' },
         ],
         [],
@@ -6827,7 +7659,9 @@ WILBOT_MODULE_LOADER.load({
                 backdrop,
                 onBackdropChange,
               })
-            : h(ExternalPartition),
+            : tab === 'regions'
+              ? h(RegionsPartition)
+              : h(ExternalPartition),
         ),
       )
     }
@@ -6870,6 +7704,53 @@ WILBOT_MODULE_LOADER.load({
             )
           }
         }
+
+        // 原生侧栏隐藏名单（用户 2026-12-02）：先按上一次拿到的名单画一遍，
+        // 然后**主动去拉一次权威名单** —— 不能等 WilbotPage 挂载：
+        // 用户刷新完页面如果直接待在侧栏、不进 wilbot 页，那个组件根本不渲染，
+        // 名单就一直是空的（用户 2026-12-02 报「怎么没变」就是这儿）。
+        try {
+          syncHiddenRows()
+          // 拉一次权威名单；失败就 3 秒后补一次（插件 activation 有时比 Host 路由早）。
+          void loadHiddenSessions().then((ok) => {
+            if (ok) return
+            try {
+              const tick = (typeof window !== 'undefined' && window.setTimeout) || setTimeout
+              tick(() => {
+                void loadHiddenSessions()
+              }, 3000)
+            } catch {}
+          })
+          if (typeof window !== 'undefined') {
+            // DSH 首屏渲染比插件 activation 晚，锚点可能还不存在；
+            // 一帧后再试一次（只补 observer，不重复拉接口）。
+            const tick = window.setTimeout || setTimeout
+            tick(() => {
+              try {
+                ensureHideObserver()
+              } catch {}
+            }, 1200)
+          }
+          if (typeof ctx.effect === 'function') {
+            ctx.effect(
+              () => () => {
+                // 卸载时把那条动态 <style> 摘掉，否则侧栏那几行会一直藏着，
+                // 而插件已经没了 —— 下次 DSH 升级排查时这是最容易被当成 bug 的状态。
+                try {
+                  const el =
+                    typeof document !== 'undefined' && typeof document.querySelector === 'function'
+                      ? document.querySelector(`style[data-plugin-css="${HIDE_CSS_TAG}"]`)
+                      : null
+                  if (el) el.remove()
+                  if (hideObserver) hideObserver.disconnect()
+                  hideObserver = null
+                  HIDDEN_SESSION_IDS = []
+                } catch {}
+              },
+              'wilbot: 侧栏隐藏名单',
+            )
+          }
+        } catch {}
 
         const slots = typeof ctx.get === 'function' ? ctx.get('slots') : undefined
         if (!slots || typeof slots.inject !== 'function') return

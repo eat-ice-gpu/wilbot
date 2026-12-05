@@ -46,6 +46,8 @@ import { createBiliDuty, normalizeDutyConfig } from './lib/bili-duty.js'
 import { createBackup } from './lib/backup.js'
 import { createSearchIndex } from './lib/search-index.js'
 import { createDaily, dayKey } from './lib/daily.js'
+import { createDreamSweep } from './lib/dream-sweep.js'
+import { createMemoryTime } from './lib/memory-time.js'
 
 export const name = 'wilbot'
 // 必须声明 webServer：cordis 只允许通过 ctx.xxx 读已 inject 的服务，否则整个 fiber 判 failed
@@ -63,6 +65,15 @@ try {
   ;({ defineTool } = await import('@deepseek-ai/dsh-tools'))
 } catch {
   defineTool = null
+}
+
+// 可选依赖：node:sqlite（Node 22.5+ 内置）。拿不到就只是「记忆时间线」不可用，
+// 不能让插件加载失败 —— 它只服务一个只读的诊断端点。
+let nodeSqlite = null
+try {
+  nodeSqlite = await import('node:sqlite')
+} catch {
+  nodeSqlite = null
 }
 
 const PLUGIN_NAME = 'wilbot'
@@ -544,6 +555,195 @@ export function apply(ctx, config) {
 
   // 还原操作留痕：还原是会改变行为的动作，界面上要能看到「刚才谁把哪个文件退回去了」。
   const backupLogs = []
+
+  /* ---------------- 原生侧栏隐藏名单（用户 2026-12-02 点单） ---------------- */
+
+  // 为什么要有：wilbot 的话题是 sessions.create({ cwd }) 建的，不带 workspaceId，
+  // 于是 DSH 侧栏的 groupByWorkspace 把它们当成「不属于任何工作区」的 stray，
+  // 画进「未分组」。用户 2026-12-02：「我不需要这个，而且这不符合我的设想」——
+  // 在他的设想里 wilbot 是更高一层的区域，不该在原生工作区列表里再出现一份。
+  //
+  // 三条数据层的路都试过并证伪：①归档 —— ArchivedSessionGate 在 agent/pre-step
+  // 上 reject，归档的会话跑不了模型步，等于让它失能；②挂到别的分组 ——
+  // attachSession 要求 header.cwd 经 realpath 后严格等于 workspace.path；
+  // ③改 DSH 本体 —— 升级即覆盖。所以选最温和的一条：数据层一个字不动，
+  // 只把名单交给客户端注入一条 CSS 按 data-row-key 藏掉那些行。
+  // 失效模式是「行又冒出来」，不会坏别的东西。
+  const hiddenExtraFile = join(dataDir, 'hidden-sessions.json')
+
+  // 额外名单（手工加的）。正常用不到 —— 派生名单已经覆盖所有 wilbot 话题，
+  // 留这个是为了将来「把别人的某条会话也藏掉」不用再改数据结构。
+  const readHiddenExtra = () => {
+    const saved = readJsonFile(hiddenExtraFile, null)
+    const list = saved && Array.isArray(saved.ids) ? saved.ids : []
+    return list.filter((id) => typeof id === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(id))
+  }
+
+  // 要藏起来的 session id。全部由登记表派生（常驻会话 + 所有话题），
+  // 所以新建 / 删除话题立刻生效，不存在「名单和 state.json 不一致」这种状态。
+  const readHiddenSessionIds = () => {
+    const state = readSession()
+    const seen = new Set()
+    const out = []
+    const push = (id) => {
+      if (!id || seen.has(id)) return
+      seen.add(id)
+      out.push(id)
+    }
+    push(state.mainSessionId)
+    for (const t of state.topics) push(t.id)
+    for (const id of readHiddenExtra()) push(id)
+    return out
+  }
+
+  /* ---------------- 延伸端区域（用户 2026-12-02 点单） ---------------- */
+
+  /*
+   * 用户 2026-12-02 的设想（原话）：「wilbot 不是原工作区，是更高级的区域，是另一种东西」，
+   * 原工作区是它伸出去的「一端」。所以这一块不是「把工作区再列一遍」，而是三件事：
+   *   承上 —— 聊天时我知道手下有哪几个延伸端、各自是干什么的、最近在那儿干过什么；
+   *   承下 —— 派活时能指名「这活交给某个延伸端」，任务真的在那个目录里跑；
+   *   回传 —— 跑完把「派生会话有没有被 DSH 归进那个工作区分组」查一遍记下来。
+   *
+   * 为什么延伸端必须是「已注册的工作区」：dsh-session-manager 在 session/created
+   * 时按 cwd 找 owning workspace 再 attachSession，找不到就不动。所以想让派生会话
+   * 自动归组，目录必须先注册成工作区。POST /regions 默认就顺手注册。
+   * **这是唯一一处我们主动往侧栏加分组的地方** —— 因为按用户的设想，延伸端本来就该
+   * 是原生工作区、看得见才对；而 wilbot 自己的话题不属于任何延伸端，反而要藏掉。
+   */
+  const regionsFile = join(dataDir, 'regions.json')
+  const REGION_ID_RE = /^reg-[a-z0-9]{6}$/
+
+  const readRegionsRaw = () => {
+    const saved = readJsonFile(regionsFile, null)
+    const list = saved && Array.isArray(saved.items) ? saved.items : []
+    const out = []
+    const seen = new Set()
+    for (const it of list) {
+      if (!it || typeof it.path !== 'string' || !it.path) continue
+      const path = String(it.path)
+      if (seen.has(path)) continue
+      seen.add(path)
+      out.push({
+        id: REGION_ID_RE.test(String(it.id || '')) ? String(it.id) : `reg-${randomBytes(3).toString('hex')}`,
+        path,
+        label: String(it.label || '').slice(0, 40),
+        note: String(it.note || '').slice(0, 200),
+        createdAt: Number(it.createdAt) || 0,
+        // 记下「这个目录当初是不是为了它才注册成工作区的」，删的时候好判断要不要提醒。
+        createdWorkspace: it.createdWorkspace === true,
+      })
+    }
+    return out
+  }
+
+  const writeRegionsRaw = (items) => {
+    keepBeforeWrite(regionsFile)
+    writeJsonFile(regionsFile, { version: 1, updatedAt: new Date().toISOString(), items })
+  }
+
+  /** 目录规范化：不存在 / 不是目录都返回空串，绝不抛。 */
+  const canonicalDir = async (raw) => {
+    const path = String(raw || '').trim()
+    if (!path) return ''
+    try {
+      const real = await realpath(path)
+      if (!statSync(real).isDirectory()) return ''
+      return real
+    } catch {
+      return ''
+    }
+  }
+
+  /**
+   * 把一条延伸端补全成「面板要看到的形状」：
+   * workspaceId / sessionCount 来自 DSH 的工作区登记（权威），
+   * recent 来自本地会话索引（知道最近在那儿干过什么）。
+   * 都拿不到就让字段为空，界面自己降级，不抛。
+   */
+  const enrichRegion = async (region) => {
+    const out = { ...region, workspaceId: '', sessionCount: 0, recent: [], groupingOk: false }
+    try {
+      const registry = lookup(ctx, 'workspaceRegistry')
+      let entity = null
+      if (registry && typeof registry.resolveByPath === 'function') {
+        entity = await registry.resolveByPath(region.path)
+      }
+      if (entity && entity.id) {
+        out.workspaceId = String(entity.id)
+        const ids = Array.isArray(entity.sessionIds) ? entity.sessionIds : []
+        out.sessionCount = ids.length
+        out.groupingOk = true
+      }
+    } catch {}
+    try {
+      const recent = await collectRecent(24)
+      out.recent = recent.items
+        .filter((it) => String(it.cwd || '') === region.path)
+        .slice(0, 3)
+        .map((it) => ({
+          sessionId: it.sessionId,
+          title: String(it.title || ''),
+          at: Number(it.updatedAt) || 0,
+        }))
+      if (out.sessionCount === 0 && out.recent.length > 0) out.sessionCount = out.recent.length
+    } catch {}
+    return out
+  }
+
+  const listRegions = async () => {
+    const items = readRegionsRaw()
+    const enriched = []
+    for (const r of items) enriched.push(await enrichRegion(r))
+    return enriched
+  }
+
+  /** 还没登记成延伸端、但已经是 DSH 工作区的目录 —— 给面板一个「一键加进来」。 */
+  const regionCandidates = async () => {
+    const mine = new Set(readRegionsRaw().map((r) => r.path))
+    const out = []
+    try {
+      const registry = lookup(ctx, 'workspaceRegistry')
+      if (registry && typeof registry.list === 'function') {
+        for (const entity of registry.list()) {
+          const path = String(entity?.path || '')
+          if (!path || mine.has(path)) continue
+          const ids = Array.isArray(entity?.sessionIds) ? entity.sessionIds : []
+          out.push({ path, label: String(entity?.title || ''), sessionCount: ids.length })
+        }
+      }
+    } catch {}
+    return out.slice(0, 12)
+  }
+
+  /**
+   * 派生会话归组检查（用户点单的「检测派生会话被 DSH 自动归组」）。
+   * 只读：问 DSH「按这个 cwd 找得到工作区吗、那条会话在不在它的 sessionIds 里」。
+   */
+  const probeDerivedSession = async (dirPath, sessionId) => {
+    const out = { ok: false, why: '', workspaceId: '', inGroup: false }
+    try {
+      const registry = lookup(ctx, 'workspaceRegistry')
+      if (!registry || typeof registry.resolveByPath !== 'function') {
+        out.why = '拿不到 workspaceRegistry，查不了归组情况'
+        return out
+      }
+      const entity = await registry.resolveByPath(dirPath)
+      if (!entity || !entity.id) {
+        out.why = '这个目录还不是 DSH 工作区，DSH 不会把会话归到任何分组'
+        return out
+      }
+      out.workspaceId = String(entity.id)
+      const ids = Array.isArray(entity.sessionIds) ? entity.sessionIds : []
+      out.inGroup = ids.includes(sessionId)
+      out.ok = true
+      if (!out.inGroup) out.why = '工作区在，但这条会话还没被归进去（DSH 的补登有时慢一拍）'
+      return out
+    } catch (e) {
+      out.why = String(e?.message || e)
+      return out
+    }
+  }
 
   /* ---------------- 头像（用户 2026-11-15 点单） ---------------- */
 
@@ -1127,14 +1327,14 @@ export function apply(ctx, config) {
    * `Cannot read properties of undefined (reading 'throwIfAborted')`
    * （这个坑 2026-11-11 在 QQ 通道上已经踩过一次）。
    */
-  const askModel = async (text, { timeoutMs = 240000, provider = '', model = '' } = {}) => {
+  const askModel = async (text, { timeoutMs = 240000, provider = '', model = '', cwd = '', keepSession = false } = {}) => {
     const controller = lookup(ctx, 'sessionController')
     if (!controller || typeof controller.create !== 'function' || typeof controller.prompt !== 'function') {
       return { ok: false, why: '拿不到 sessionController，没法问模型' }
     }
     let sessionId = ''
     try {
-      const created = await controller.create({ cwd: resolveHome() || dataDir })
+      const created = await controller.create({ cwd: cwd || resolveHome() || dataDir })
       sessionId = String(created?.sessionId || '')
     } catch (e) {
       return { ok: false, why: `建临时会话失败：${String(e?.message || e)}` }
@@ -1207,9 +1407,9 @@ export function apply(ctx, config) {
       await finished
       const answer = chunks.join('').trim()
       if (!answer) return { ok: false, why: done ? '模型没有回复任何内容' : `等模型超时了（${Math.round(limit / 1000)} 秒）` }
-      return { ok: true, text: answer }
+      return { ok: true, text: answer, sessionId }
     } catch (e) {
-      return { ok: false, why: String((e && e.message) || e) }
+      return { ok: false, why: String((e && e.message) || e), sessionId }
     } finally {
       clearTimeout(timer)
       try {
@@ -1217,10 +1417,38 @@ export function apply(ctx, config) {
         else off?.dispose?.()
       } catch {}
       // 临时会话用完就清掉：不删的话每跑一轮都多一个空会话堆在侧栏。
-      try {
-        await deleteSession(sessionId)
-      } catch {}
+      // 例外：keepSession —— 派到延伸端的那条会话要留着，用户才能在原生侧栏里
+      // 看到它归进了对应分组（这才是「派生会话被 DSH 自动归组」的证据）。
+      if (!keepSession) {
+        try {
+          await deleteSession(sessionId)
+        } catch {}
+      }
     }
+  }
+
+  /**
+   * 在某个延伸端目录里跑一件活，并把派生会话的归组情况记下来。
+   *
+   * 为什么要单独一层、而不是直接 askModel(text, {cwd})：用户 2026-12-02 明确要求
+   * 「检测派生会话被 DSH 自动归组」。这句话的意思是，他要能在原生侧栏里看到
+   * 这条会话躺在对应分组里 —— 而不是干完活之后凭空多出一行不知道归哪儿的东西。
+   * 归组是 dsh-session-manager 在 session/created 时按 cwd 补登的（异步、可能慢一拍），
+   * 所以这里必须查，而且要在跑完之后再查一次（先查一次 → 干活 → 再查一次）。
+   */
+  const runInRegion = async (region, text, opts = {}) => {
+    const before = await probeDerivedSession(region.path, '').catch(() => null)
+    const r = await askModel(text, { ...opts, cwd: region.path, keepSession: true })
+    const sessionId = String(r?.sessionId || '')
+    // DSH 的补登是异步的，给它一点时间再问。
+    if (sessionId) {
+      await new Promise((ok) => {
+        const timer = setTimeout(ok, 1200)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+      })
+    }
+    const after = sessionId ? await probeDerivedSession(region.path, sessionId).catch(() => null) : null
+    return { ...r, regionId: region.id, regionPath: region.path, sessionId, grouping: after, hadWorkspace: !!(before && before.ok) }
   }
 
   const duty = createBiliDuty({
@@ -1306,7 +1534,17 @@ export function apply(ctx, config) {
     const ids = [state.mainSessionId, ...state.topics.map((t) => t.id)].filter(Boolean)
     const lines = []
     let latest = ''
+    // 2026-12-04 加：跟 client.js 的 ingest() 同一套逻辑 ——
+    // 插件派给模型的整轮任务（dream / reflect）里，注入的那条 user 消息有 source.kind 能滤，
+    // 但模型对它的回答是普通 assistant/message，没有任何来源标记。
+    // 实测后果：12-02 那条 daily 存下来的原始材料全是「本组整理完成」这类回执，
+    // 一句真话都没有。所以这里按「轮」静音：见到任务注入就一直忽略到 turn/end。
+    const TASK_INJECTION = /^\[meow-memory-(?:dream|reflect)\]/
+    let muteTask = false
     for (const sid of new Set(ids)) {
+      // 每个会话单独重置：上一条会话如果恰好在一轮任务中途断了（没有 turn/end），
+      // 静音标记会漏到下一条会话，把人家正常的话全吞掉。
+      muteTask = false
       try {
         const loaded = await sq.readSession(sid)
         const events = Array.isArray(loaded?.events) ? loaded.events : []
@@ -1315,24 +1553,45 @@ export function apply(ctx, config) {
           if (!at) continue
           const day = dayKey(new Date(at))
           if (day < from || day > to) continue
-          if (day > latest) latest = day
+          // ⚠ 别在这里就更新 latest：一天里的第一条事件可能是 session/end-seed、
+          // turn/end 这种「有日期但没有台词」的，它会把 latest 顶到那个空日子上。
+          // 2026-12-01 实测：11-29 整天只有 1 条 session/end-seed，于是这天的摘要被
+          // 挂在 11-29 名下，和 11-28 那条讲同一件事 → 近况里出现两条重复的。
+          // 只有真攒出台词了才认这一天。
           const kind = ev?.type
+          if (kind === 'turn/end') { muteTask = false; continue }
           if (kind === 'user/message') {
             const sk = ev?.data?.source?.kind
-            if (sk !== undefined && sk !== 'user') continue
+            if (sk !== undefined && sk !== 'user') {
+              // 除了一般的注入，还要认出「这是插件派活」——它会把接下来整轮的回答都变成回执。
+              const joined = (ev?.data?.content || [])
+                .filter((b) => b && b.type === 'text')
+                .map((b) => String(b.text || ''))
+                .join(' ')
+                .trim()
+              if (TASK_INJECTION.test(joined)) muteTask = true
+              continue
+            }
             const text = (ev?.data?.content || [])
               .filter((b) => b && b.type === 'text')
               .map((b) => String(b.text || ''))
               .join(' ')
               .trim()
-            if (text) lines.push(`${day}｜我：${text.slice(0, 160)}`)
+            if (text) {
+              lines.push(`${day}｜我：${text.slice(0, 160)}`)
+              if (day > latest) latest = day
+            }
           } else if (kind === 'assistant/message') {
+            if (muteTask) continue
             const text = (ev?.data?.message?.content || [])
               .filter((b) => b && b.type === 'text')
               .map((b) => String(b.text || ''))
               .join(' ')
               .trim()
-            if (text) lines.push(`${day}｜你：${text.slice(0, 160)}`)
+            if (text) {
+              lines.push(`${day}｜你：${text.slice(0, 160)}`)
+              if (day > latest) latest = day
+            }
           }
           if (lines.length >= 120) break
         }
@@ -1876,6 +2135,132 @@ export function apply(ctx, config) {
    * 对外分区的一段话：值班状态 + 草稿池 + QQ。
    * 全是同步读（duty.getState()/qqChannel.status() 都是同步的），不花 token 也不发请求。
    */
+  /**
+   * 自动整理（2026-12-04 用户点单「你做吧」，取代原来只能手点按钮）。
+   *
+   * 为什么不直接用 meow-memory 自带的扫描：见 lib/dream-sweep.js 文件头三条理由。
+   * 这里只负责把「wilbot 认识谁 + 怎么读日志 + 怎么唤醒 + 怎么触发 /dream」四件事接上，
+   * 判断逻辑全在 lib 里，方便单测。
+   *
+   * 触发 `/dream` 走 commands.execute —— 和手动那个按钮同一条路，
+   * 但这里是 agent 自己调，不需要常驻会话活着。
+   */
+  const dreamSweep = createDreamSweep(
+    {
+      dataDir,
+      log: (line) => {
+        try {
+          ctx.logger?.info?.(`[${PLUGIN_NAME}][sweep] ${line}`)
+        } catch {}
+      },
+    },
+    {
+      // 扫谁：只扫 wilbot 自己登记过的话题。别去动别人的会话。
+      listWatched: () => {
+        const state = readSession()
+        const ids = [state.mainSessionId, ...state.topics.map((t) => t.id)].filter(Boolean)
+        const seen = new Set()
+        const out = []
+        for (const id of ids) {
+          const sid = String(id || '')
+          if (!sid || seen.has(sid)) continue
+          seen.add(sid)
+          out.push({ sessionId: sid })
+        }
+        return out
+      },
+      // 目录在不在。sessionDirOf 里已经做了路径逃逸校验，拿不到就返回 undefined。
+      sessionDirOf: (id) => sessionDirOf(id),
+      // 日志内容。读不出来返回 null（lib 里会当成「没内容」跳过，不会乱写）。
+      readEvents: async (id) => {
+        const sq = lookup(ctx, 'sessionQuery')
+        if (!sq || typeof sq.readSession !== 'function') return null
+        try {
+          const loaded = await sq.readSession(id)
+          return Array.isArray(loaded?.events) ? loaded.events : null
+        } catch {
+          return null
+        }
+      },
+      // 唤醒：先看有没有活的，没有就 resume。
+      //
+      // 2026-12-04 实测过：`agents.resume({ resumeSessionId })` 对一个休眠的 wilbot
+      // 话题会成功返回 agent（Host 侧 resumeObserved 会自己 composeAgent，
+      // 不需要我们提供 provider/model —— 它走 this.agentOptions()）。
+      agentsGet: (id) => {
+        const agentsSvc = lookup(ctx, 'agents')
+        if (!agentsSvc || typeof agentsSvc.get !== 'function') return null
+        try {
+          return agentsSvc.get(id) || null
+        } catch {
+          return null
+        }
+      },
+      agentsResume: (id) => {
+        const agentsSvc = lookup(ctx, 'agents')
+        if (!agentsSvc || typeof agentsSvc.resume !== 'function') return null
+        return agentsSvc.resume({ resumeSessionId: id })
+      },
+      // 有没有 /dream 这条命令。没有就别白跑一趟（没装记忆插件时）。
+      canDream: (agent) => {
+        const commands = lookup(ctx, 'commands')
+        if (!commands || typeof commands.view !== 'function') return false
+        try {
+          const view = commands.view(agent)
+          return !!(view && typeof view.get === 'function' && view.get('dream'))
+        } catch {
+          return false
+        }
+      },
+      // 真触发。30 秒超时；成功判据是 result.kind === 'success'。
+      runDream: async (agent) => {
+        const commands = lookup(ctx, 'commands')
+        if (!commands || typeof commands.execute !== 'function') {
+          return { ok: false, why: '没有 commands 服务' }
+        }
+        const ac = new AbortController()
+        const timer = setTimeout(() => ac.abort(), 30000)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+        try {
+          const r = await commands.execute(agent, '/dream', [], ac.signal)
+          const result = r && r.result ? r.result : null
+          if (!result) return { ok: false, why: '命令没有返回结果' }
+          if (result.kind === 'success') return { ok: true, text: String(result.text || '') }
+          return { ok: false, why: String(result.text || result.kind || '未说明') }
+        } catch (e) {
+          return { ok: false, why: String((e && e.message) || e) }
+        } finally {
+          clearTimeout(timer)
+        }
+      },
+    },
+  )
+
+  /* ---------------- 记忆的时间语义（用户 2026-12-04 计划第 5 步） ----------------
+   *
+   * 只读：打开 meow-memory 的 memory.db，把 created_at / updated_at /
+   * editHistory_infoFrom 三样现成的数据算成 validFrom / validTo / supersededBy。
+   * **不写库、不加列、不改 meow-memory** —— 那是别人的包，升级会覆盖。
+   *
+   * 为什么需要它：检索到一条 11 月的旧说法和一条 12 月的新说法时，没有时间语义
+   * 就只能二选一，选错就是骗人。有了它才能说「你 11 月是这么想的，12 月改成了这样」。
+   */
+  const memoryTime = (() => {
+    try {
+      const dbPath = join(resolveHome(), '.dsh-meow', 'memory.db')
+      return createMemoryTime({
+        dbPath,
+        DatabaseSync: nodeSqlite ? nodeSqlite.DatabaseSync : null,
+        log: (line) => {
+          try { ctx.logger?.info?.(`[${PLUGIN_NAME}][memtime] ${line}`) } catch {}
+        },
+      })
+    } catch (e) {
+      log(`记忆时间线没起来：${String(e?.message || e)}`)
+      return null
+    }
+  })()
+
   const buildChannelsPart = () => {
     const lines = []
     try {
@@ -2031,7 +2416,41 @@ export function apply(ctx, config) {
         lines.push('■ 之前两天（自动整理，供你接话用）：')
         for (const d of recentDays) {
           const tag = d.model ? '' : '（模型没摘要，以下是原始记录）'
-          lines.push(`- ${d.date}：${String(d.text).replace(/\s+/g, ' ').slice(0, 300)}${tag}`)
+          // 2026-12-04 起摘要是四栏格式（推进/定了/卡住/你说过的），必须保留换行；
+          // 老条目是 3~5 句的整段，没有换行，压成一行也不会有损失。
+          const body = String(d.text || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join('\n  ')
+            .slice(0, 480)
+          lines.push(`- ${d.date}：${body}${tag}`)
+        }
+      }
+    } catch {}
+    // —— 最近改过口的事（用户 2026-12-04 计划第 5 步）——
+    // 为什么要这一段：检索到 11 月的旧说法和 12 月的新说法时，没有时间语义就只能二选一，
+    // 选错了就是拿旧主意当现在的想法。这里只列「最近 45 天里最后一次改口」的少数几条，
+    // 提醒我「这件事他改过主意」，别拿旧的当新的说。
+    try {
+      if (memoryTime) {
+        const v = memoryTime.load()
+        const since = Date.now() - 45 * 86400000
+        // 只认「A 明确取代了 B」的边（realChains），不是「同一槽位有几版」。
+        // 后者会把几百条互不相干的事实排成一条假时间线 —— 2026-12-04 实测过，
+        // 按槽位排会给出 55 条「改口」，全是假的。
+        const changed = (v.realChains || []).filter((c) => c.root.validFrom >= since)
+        if (changed.length) {
+          lines.push('■ 最近改过口的事（别拿旧说法当现在的想法）：')
+          const day = (t) => new Date(t).toISOString().slice(5, 10)
+          const flat = (s) => String(s).replace(/\\s+/g, ' ').slice(0, 44)
+          for (const c of changed.slice(0, 3)) {
+            const root = c.root
+            const prev = c.items.length > 1 ? c.items[0] : null
+            if (!prev) continue
+            const slot = [root.project, root.subcategory].filter(Boolean).join('·') || root.table
+            lines.push(`- ${slot}：${day(prev.validFrom)} 是「${flat(prev.content)}…」 → ${day(root.validFrom)} 改成了「${flat(root.content)}…」`)
+          }
         }
       }
     } catch {}
@@ -2063,6 +2482,27 @@ export function apply(ctx, config) {
     // —— 对外分区 ——
     lines.push('■ 对外分区：')
     for (const l of buildChannelsPart()) lines.push(`  ${l}`)
+    // —— 延伸端（用户 2026-12-02：wilbot 是更高一层，原工作区是它伸出去的一端）——
+    // 承上的那一半：聊天时我得知道手下有哪几端、各自干什么、最近在那儿干过什么，
+    // 否则用户说「去问题修理那边弄一下」，我连那是哪都不知道。
+    try {
+      const regions = readRegionsRaw()
+      if (regions.length) {
+        lines.push('■ 延伸端（需要动手的活可以派到这些目录里）：')
+        const enriched = []
+        for (const r of regions.slice(0, 6)) enriched.push(await enrichRegion(r))
+        for (const r of enriched) {
+          const name = r.label || r.path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || r.path
+          const bits = [`- ${name}｜${r.path}`]
+          if (r.note) bits.push(`用途：${r.note}`)
+          if (r.recent && r.recent.length) bits.push(`最近在弄：${r.recent.map((x) => x.title || '未命名').join('、')}`)
+          if (!r.groupingOk) bits.push('（目录还没注册成 DSH 工作区，派过去的会话不会自动归组）')
+          lines.push(bits.join('  '))
+        }
+        if (regions.length > 6) lines.push(`- 还有 ${regions.length - 6} 条，细节看 /regions`)
+        lines.push('  要派活就用 dispatch，并把目标目录写进 task 里，别自己另建目录。')
+      }
+    } catch {}
     // —— 派活 ——
     // 上次关机时没干完的活要在这里说出来，否则用户问「我让你弄的那个弄了吗」
     // 她会一脸茫然（其实任务表里躺着好几条 interrupted）。见 startDispatch 上方的注释。
@@ -2965,6 +3405,17 @@ export function apply(ctx, config) {
   }, 8000)
   warmIndexTimer?.unref?.()
 
+  // 自动整理：启动 30 秒后补跑一次（把关 DSH 期间积压的补上），之后每 15 分钟一轮。
+  // 放在这里而不是 apply 顶部，是因为它依赖 readSession / sessionDirOf / collectRecent
+  // 这些在闭包里后定义的东西。
+  try {
+    dreamSweep.start()
+  } catch (e) {
+    try {
+      ctx.logger?.warn?.(`[${PLUGIN_NAME}] 自动整理启动失败：${String(e?.message || e)}`)
+    } catch {}
+  }
+
   /* ---------------- 检索工具：workbench_recall ---------------- */
 
   /**
@@ -3653,6 +4104,12 @@ export function apply(ctx, config) {
           chars: j.chars || 0,
           why: j.why ? String(j.why).slice(0, 400) : '',
           attempts: j.attempts || 1,
+          // 延伸端（2026-12-02）：派到哪、派生会话 id、归没归进分组。
+          // 落盘是为了重启后还能回答「这件活当初派到哪儿去了」。
+          regionId: j.regionId || '',
+          regionPath: j.regionPath || '',
+          sessionId: j.sessionId || '',
+          grouping: j.grouping || null,
         }))
       writeJsonFile(dispatchFile, { version: 1, updatedAt: new Date().toISOString(), jobs: all })
     } catch (e) {
@@ -3683,6 +4140,10 @@ export function apply(ctx, config) {
         chars: Number(j.chars || 0),
         why: String(j.why || ''),
         attempts: Number(j.attempts || 1),
+        regionId: String(j.regionId || ''),
+        regionPath: String(j.regionPath || ''),
+        sessionId: String(j.sessionId || ''),
+        grouping: j.grouping && typeof j.grouping === 'object' ? j.grouping : null,
       })
     }
     if (interrupted > 0) {
@@ -3732,7 +4193,30 @@ export function apply(ctx, config) {
     return false
   }
 
-  const startDispatch = (agent, task, title) => {
+  /**
+   * 派活的落点解析（用户 2026-12-02：「我给你说有什么任务要去做，你直接下派就行」）。
+   *
+   * 传进来的是延伸端的 id / 标签 / 目录名（模型嘴里大概是「问题修理」这种），
+   * 三种都认；认不出就返回 null，让调用方回一句「没这个延伸端」而不是悄悄跑错目录。
+   */
+  const findRegion = (hint) => {
+    const key = String(hint || '').trim()
+    if (!key) return null
+    const items = readRegionsRaw()
+    const lower = key.toLowerCase()
+    const baseOf = (p) => String(p).split(/[\\/]/).filter(Boolean).slice(-1)[0] || ''
+    return (
+      items.find((it) => it.id === key) ||
+      items.find((it) => it.path === key) ||
+      items.find((it) => it.label && it.label === key) ||
+      items.find((it) => it.label && it.label.toLowerCase() === lower) ||
+      items.find((it) => baseOf(it.path) === key) ||
+      items.find((it) => baseOf(it.path).toLowerCase() === lower) ||
+      null
+    )
+  }
+
+  const startDispatch = (agent, task, title, region) => {
     dispatchSeq += 1
     const id = `job-${Date.now().toString(36)}-${dispatchSeq}`
     const job = {
@@ -3760,10 +4244,19 @@ export function apply(ctx, config) {
      */
     const runOnce = async () => {
       job.attempts += 1
-      const r = await askModel(task, { timeoutMs: 600000 })
+      // 派到延伸端的活，真在那个目录里跑 —— 这样 DSH 才会把派生会话归进对应分组。
+      const r = region
+        ? await runInRegion(region, task, { timeoutMs: 600000 })
+        : await askModel(task, { timeoutMs: 600000 })
       if (!r.ok) throw Object.assign(new Error(String(r.why || '后台没跑成')), { wilbotSoft: true })
       const text = String(r.text || '')
       if (!text.trim()) throw Object.assign(new Error('后台回来了但一个字都没说'), { wilbotSoft: true })
+      if (region && r.sessionId) {
+        job.regionId = region.id
+        job.regionPath = region.path
+        job.sessionId = String(r.sessionId)
+        job.grouping = r.grouping || null
+      }
       return text
     }
 
@@ -3789,7 +4282,15 @@ export function apply(ctx, config) {
           job.status = 'done'
           job.chars = text.length
           dispatchDiag.done += 1
-          reportBack(agent, job, text)
+          // 归组结果一起回传：用户要的是「派生会话有没有乖乖躺进那个分组」，
+          // 没有的话（目录没注册 / DSH 还没补登）必须说出来，不能装作归好了。
+          const regionNote =
+            region && job.grouping
+              ? job.grouping.inGroup
+                ? `\n（这条会话已经在「${region.label || region.path}」那个分组里了。）`
+                : `\n（注意：派生会话还没被 DSH 归进「${region.label || region.path}」的分组 —— ${job.grouping.why || '原因不明'}。跟用户说一声。）`
+              : ''
+          reportBack(agent, job, text + regionNote)
         } else {
           job.status = 'failed'
           job.why = failure || '后台没跑成'
@@ -3820,6 +4321,11 @@ export function apply(ctx, config) {
             type: 'string',
             description: '任务的一句话标题，用于回传时提示（可省略）。',
           },
+          region: {
+            type: 'string',
+            description:
+              '（可省略）派到哪个延伸端：填延伸端的名字或目录名，比如「问题修理」。填了就真在那个目录里跑，派生会话会被 DSH 归进对应的工作区分组；不填就派到 wilbot 自己的目录。别自己另建目录。',
+          },
         },
         run: async (args, exec) => {
           const task = String(args?.task || '').trim()
@@ -3828,10 +4334,25 @@ export function apply(ctx, config) {
           if (!agent || typeof agent.followup !== 'function') {
             return { ok: false, text: '拿不到当前会话的 agent，没法把结果送回来。' }
           }
-          const job = startDispatch(agent, task, args?.title)
+          // 指名了延伸端就必须认出来 —— 认不出宁可报错，也不要把活悄悄派到 wilbot 目录里。
+          let region = null
+          const hint = String(args?.region || '').trim()
+          if (hint) {
+            region = findRegion(hint)
+            if (!region) {
+              const known = readRegionsRaw().map((r) => r.label || r.path.split(/[\\/]/).filter(Boolean).slice(-1)[0]).filter(Boolean)
+              return {
+                ok: false,
+                text: `没有这个延伸端：${hint}。现有的是：${known.length ? known.join(' / ') : '（还没有延伸端，先在面板里加一条）'}`,
+              }
+            }
+          }
+          const job = startDispatch(agent, task, args?.title, region)
           return {
             ok: true,
-            text: `已经派下去了（${job.id}）。你现在就回用户一句「好，我去弄」，不要再等结果 —— 后台干完会把你叫回来。`,
+            text: region
+              ? `已经派到「${region.label || region.path}」去了（${job.id}）。你现在就回用户一句「好，我去弄」，不要再等结果 —— 后台干完会把你叫回来。`
+              : `已经派下去了（${job.id}）。你现在就回用户一句「好，我去弄」，不要再等结果 —— 后台干完会把你叫回来。`,
           }
         },
       }),
@@ -3934,6 +4455,14 @@ export function apply(ctx, config) {
           },
           // 每日蒸馏自查：今天蒸过没、攒了几天、最近一天是哪天。
           daily: daily.status(),
+          // 自动整理自查：跑过几轮、整理了几个、最近一轮是什么。
+          // 2026-12-04 加。为什么要有它：插件对外端点是 401 的（requestRejection），
+          // 本机脚本打不了 /status，所以「自动整理到底跑没跑」只能靠这个字段
+          // 加上 plugins-data\wilbot\dream-sweep.log 一起看。
+          dreamSweep: dreamSweep.status(),
+          // 记忆时间线自查（2026-12-04 计划第 5 步）：读了几次库、推出了几条改口关系。
+          // 本机端点 401 打不了，这个字段 + /memory/timeline 一起用。
+          memoryTime: memoryTime ? memoryTime.status() : { hasSqlite: false, why: '没起来' },
           // 记忆自查：这台机器有没有记忆插件（决定近况里注入哪一版「记忆」段）。
           // 2026-11-28 加：用户问「别人下载了要是没装记忆插件怎么办」，靠这个一眼看出来。
           memory: {
@@ -4451,7 +4980,15 @@ export function apply(ctx, config) {
         ok: true,
         // bootstrap 让面板能显示「首次装好时自动建了什么」（工作目录 / 记忆联接）。
         // 用户装完就该看得见系统替他做了什么，而不是只有一句「能用」。
-        data: { ...readSession(), home: resolveHome(), avatars: readAvatars(), backdrop: readBackdrop(), bootstrap: bootstrapReport },
+        // hiddenSessionIds 给客户端注入 CSS 用：原生侧栏不该画出 wilbot 的话题。
+        data: {
+          ...readSession(),
+          home: resolveHome(),
+          avatars: readAvatars(),
+          backdrop: readBackdrop(),
+          hiddenSessionIds: readHiddenSessionIds(),
+          bootstrap: bootstrapReport,
+        },
       })
     }
 
@@ -4708,6 +5245,102 @@ export function apply(ctx, config) {
       return undefined
     }
 
+    /* ---- 延伸端（用户 2026-12-02 点单） ---- */
+
+    if (path === '/regions' && method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        data: { items: await listRegions(), candidates: await regionCandidates() },
+      })
+    }
+
+    /*
+     * 加一条延伸端。默认顺手把这个目录注册成 DSH 工作区 —— 只有注册了，
+     * dsh-session-manager 才会在 session/created 时把派生会话归进那个分组。
+     * createWorkspace: false 就只登记、不碰侧栏（适合「只是想在派活时提到它」）。
+     */
+    if (path === '/regions' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const rawPath = String(body?.path || '').trim()
+      const dir = await canonicalDir(rawPath)
+      if (!dir) {
+        return sendJson(res, 400, { ok: false, why: `这个目录不存在或不是目录：${rawPath || '（空）'}` })
+      }
+      const items = readRegionsRaw()
+      if (items.some((it) => it.path === dir)) {
+        return sendJson(res, 400, { ok: false, why: '这个目录已经是一条延伸端了' })
+      }
+      let createdWorkspace = false
+      let workspaceId = ''
+      if (body?.createWorkspace !== false) {
+        try {
+          const registry = lookup(ctx, 'workspaceRegistry')
+          if (registry && typeof registry.create === 'function') {
+            const before = typeof registry.resolveByPath === 'function' ? await registry.resolveByPath(dir) : null
+            const entity = await registry.create(dir, String(body?.label || '').trim() || undefined)
+            workspaceId = String(entity?.id || '')
+            createdWorkspace = !before
+          }
+        } catch (e) {
+          return sendJson(res, 400, { ok: false, why: `注册工作区失败：${String(e?.message || e)}` })
+        }
+      }
+      items.push({
+        id: `reg-${randomBytes(3).toString('hex')}`,
+        path: dir,
+        label: String(body?.label || '').trim().slice(0, 40),
+        note: String(body?.note || '').trim().slice(0, 200),
+        createdAt: Date.now(),
+        createdWorkspace,
+      })
+      writeRegionsRaw(items)
+      return sendJson(res, 200, { ok: true, data: { items: await listRegions(), workspaceId } })
+    }
+
+    if (path === '/regions' && method === 'DELETE') {
+      const query = new URL(String(req.url || ''), 'http://127.0.0.1').searchParams
+      const id = String(query.get('id') || '').trim()
+      if (!REGION_ID_RE.test(id)) {
+        return sendJson(res, 400, { ok: false, why: `延伸端 id 不合法：${id || '（空）'}` })
+      }
+      const items = readRegionsRaw()
+      const target = items.find((it) => it.id === id)
+      if (!target) return sendJson(res, 404, { ok: false, why: `没有这条延伸端：${id}` })
+      // 只从名单里摘掉，不删目录、不注销工作区 —— 那两件事影响面太大，得用户自己去原生界面做。
+      writeRegionsRaw(items.filter((it) => it.id !== id))
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          items: await listRegions(),
+          keptWorkspace: target.createdWorkspace === true,
+          why: '已从延伸端名单里移除。目录和 DSH 工作区都没动，要撤请去原生侧栏删分组。',
+        },
+      })
+    }
+
+    // 改名字 / 用途备注。只动这两项，不碰 path（path 变了就是另一条延伸端了）。
+    if (path === '/regions/note' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const id = String(body?.id || '').trim()
+      if (!REGION_ID_RE.test(id)) return sendJson(res, 400, { ok: false, why: `延伸端 id 不合法：${id || '（空）'}` })
+      const items = readRegionsRaw()
+      const target = items.find((it) => it.id === id)
+      if (!target) return sendJson(res, 404, { ok: false, why: `没有这条延伸端：${id}` })
+      if (body?.label !== undefined) target.label = String(body.label || '').trim().slice(0, 40)
+      if (body?.note !== undefined) target.note = String(body.note || '').trim().slice(0, 200)
+      writeRegionsRaw(items)
+      return sendJson(res, 200, { ok: true, data: { items: await listRegions() } })
+    }
+
+    // 归组探测：给一条派生会话（或某个目录）查「DSH 认不认、归没归进去」。
+    if (path === '/regions/probe' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const dir = await canonicalDir(String(body?.path || '').trim())
+      if (!dir) return sendJson(res, 400, { ok: false, why: 'path 不是有效目录' })
+      const sessionId = String(body?.sessionId || '').trim()
+      return sendJson(res, 200, { ok: true, data: await probeDerivedSession(dir, sessionId) })
+    }
+
     /* ---- 聊天区背景（用户 2026-11-25 点单） ---- */
 
     if (path === '/backdrop' && method === 'GET') {
@@ -4959,8 +5592,207 @@ export function apply(ctx, config) {
             chars: readPersona().text.length,
             attached: attachedSessions().length,
           },
+          /*
+           * 记忆（2026-12-03）：面板要靠这两个布尔决定「整理记忆」按钮能不能点。
+           *
+           * 之前这里没有 memory 字段，而 client 的 WorkbenchPanel 读的正是
+           * `data.memory`（不是 /status 的那份）—— 于是「没装记忆插件」那个
+           * 提醒永远不会出现。顺手补上。
+           *
+           * canDream 判的是「current 会话有没有 /dream 命令」+「有没有活着的
+           * 常驻 agent」，两个缺一，点了也没用，不如按钮直接置灰并说明原因。
+           */
+          memory: (() => {
+            const has = hasMemoryTools()
+            const state0 = readSession()
+            const mainId0 = String(state0.mainSessionId || '')
+            const agentsSvc0 = lookup(ctx, 'agents')
+            let live0 = null
+            try {
+              live0 = mainId0 && agentsSvc0 && typeof agentsSvc0.get === 'function' ? agentsSvc0.get(mainId0) : null
+            } catch {}
+            const commands0 = lookup(ctx, 'commands')
+            let hasDream = false
+            try {
+              const view0 = commands0 && typeof commands0.view === 'function' && live0 ? commands0.view(live0) : null
+              hasDream = !!(view0 && typeof view0.get === 'function' && view0.get('dream'))
+            } catch {}
+            return {
+              has,
+              canDream: has && hasDream && !!live0,
+              why: !has
+                ? '这台机器没装记忆插件'
+                : !live0
+                  ? '常驻会话还没醒，先在聊天里说一句话'
+                  : !hasDream
+                    ? '当前会话没有 /dream 命令（重启 DSH 后再看）'
+                    : '',
+            }
+          })(),
+          /*
+           * 记忆时间线摘要（2026-12-04 计划第 5 步）：面板上「改过口的事」那一行要用。
+           *
+           * 只带计数和最上面一条，不把整条链塞进轮询 —— 面板每几秒拉一次
+           * /workbench，塞几百条正文纯属浪费带宽。要看全的去 /memory/timeline。
+           */
+          memoryTime: (() => {
+            if (!memoryTime) return { ok: false, why: '没起来' }
+            try {
+              const v = memoryTime.load()
+              const since = Date.now() - 45 * 86400000
+              const recent = (v.realChains || []).filter((c) => c.root.validFrom >= since)
+              const top = recent[0] || null
+              const day = (t) => new Date(t).toISOString().slice(5, 10)
+              const flat = (s) => String(s).replace(/\s+/g, ' ').slice(0, 40)
+              return {
+                ok: true,
+                rows: v.rows.length,
+                links: v.links,
+                realChains: (v.realChains || []).length,
+                recentChanged: recent.length,
+                sample: top
+                  ? {
+                      slot: [top.root.project, top.root.subcategory].filter(Boolean).join('·') || top.root.table,
+                      before: top.items.length > 1 ? `${day(top.items[0].validFrom)}「${flat(top.items[0].content)}…」` : '',
+                      after: `${day(top.root.validFrom)}「${flat(top.root.content)}…」`,
+                    }
+                  : null,
+              }
+            } catch (e) {
+              return { ok: false, why: String(e?.message || e) }
+            }
+          })(),
         },
       })
+    }
+
+    /*
+     * 手动触发一次记忆整理（用户 2026-12-03：「让 wilbot 的话题也能被整理成记忆」）。
+     *
+     * 为什么要在 wilbot 这边开这个口，而不是改 meow-memory：
+     *
+     * 1. meow-memory 的自动 dream 有一道「24 小时硬门」（`windowNeedsDream` 里
+     *    `now - last_event_time > 24h` 直接判否）。wilbot 的 41 个话题里有 34 个
+     *    的 last_event_time 已经在 24 小时之外 —— 它们永远不会被自动整理。
+     * 2. 更要命的是那 41 个里 40 个的会话目录已经被删了（历史话题清理过），
+     *    每 15 分钟一轮 sweep 会拿它们去 resume，一律 not found 空转，
+     *    而 sweep 是「一轮只起一个」，名额就被这些死 id 占着。
+     * 3. 改 node_modules 里的 meow-memory 会被下次升级覆盖，所以不能动它。
+     *
+     * 能借的公开入口只有三个：`commands.execute(agent, '/dream')`、
+     * 模型工具 `memory_dream`、以及 HTTP 的 skip-dreams（只能关门不能开门）。
+     * 这里用第一个：`commands` 是 DSH 官方服务，`/dream` 是 meow-memory
+     * 自己注册的斜杠命令，`startWindowDream` 本身不检查 24h/6h/idle 任何一道门，
+     * 它只看「拿不拿得到活着的 agent」。所以这条路径能绕过全部自动门槛。
+     *
+     * 前提：常驻会话必须有 live agent。没有就先让人去面板说一句话唤醒 —— 
+     * 和 /dispatch 那边一模一样的约束。
+     */
+    if (path === '/memory/dream' && method === 'POST') {
+      const state = readSession()
+      const mainId = String(state.mainSessionId || '')
+      const agentsSvc = lookup(ctx, 'agents')
+      let agent = null
+      try {
+        agent = mainId && agentsSvc && typeof agentsSvc.get === 'function' ? agentsSvc.get(mainId) : null
+      } catch {}
+      if (!agent) {
+        return sendJson(res, 409, {
+          ok: false,
+          why: `常驻会话没有活着的 agent（${mainId || '还没登记'}），先在 wilbot 面板里说一句话把它唤醒，再点整理`,
+        })
+      }
+      const commands = lookup(ctx, 'commands')
+      if (!commands || typeof commands.execute !== 'function') {
+        return sendJson(res, 503, {
+          ok: false,
+          why: '这台机器没有 commands 服务，触发不了斜杠命令',
+        })
+      }
+      // 先看 /dream 在不在：没装 meow-memory 或换成了别的记忆插件，
+      // 它可能压根没注册这条命令。这时候直接说清楚，别让人以为点了没反应。
+      let hasDream = false
+      try {
+        const view = commands.view(agent)
+        hasDream = !!(view && typeof view.get === 'function' && view.get('dream'))
+      } catch {}
+      if (!hasDream) {
+        return sendJson(res, 400, {
+          ok: false,
+          why: '当前会话没有 /dream 这条命令 —— 装记忆插件（meow-memory）并重启 DSH 之后才有',
+        })
+      }
+      const ac = new AbortController()
+      const timer = setTimeout(() => ac.abort(), 30000)
+      if (timer && typeof timer.unref === 'function') timer.unref()
+      try {
+        const done = await commands.execute(agent, '/dream', [], ac.signal)
+        if (!done) {
+          return sendJson(res, 500, { ok: false, why: '/dream 没被认出来（命令刚被卸载？）' })
+        }
+        const result = done.result || {}
+        const ok = result.kind === 'success'
+        return sendJson(res, ok ? 200 : 400, {
+          ok,
+          data: { commandId: done.commandId, kind: result.kind, text: result.text || '' },
+          why: ok ? undefined : result.text || '整理没起来',
+        })
+      } catch (e) {
+        const msg = String((e && e.message) || e)
+        return sendJson(res, 500, {
+          ok: false,
+          why: /abort/i.test(msg) ? '30 秒内没回应，可能还在整理，过会儿刷新看记忆库' : msg,
+        })
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    /* 自动整理的自查与手动触发。
+       GET  —— 看一眼「跑过几轮、整理了几个、最近一轮是什么」。
+       POST —— 立刻跑一轮（不必等 15 分钟定时器）。
+       两个都是只读 B 站以外的东西：这一步只唤醒会话、触发 /dream，
+       不往任何外部平台发东西。 */
+    if (path === '/memory/sweep' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, data: dreamSweep.status() })
+    }
+    if (path === '/memory/sweep' && method === 'POST') {
+      const result = await dreamSweep.runOnce({ reason: 'manual' })
+      return sendJson(res, result.ok ? 200 : 409, {
+        ok: result.ok,
+        data: result,
+        why: result.ok ? undefined : result.why || '这一轮没跑成',
+      })
+    }
+
+    /* ---------------- 记忆时间线（用户 2026-12-04 计划第 5 步） ----------------
+       只读。把 meow-memory 的 created_at / updated_at / editHistory_infoFrom
+       算成 validFrom / validTo / supersededBy，回答「这条改过几次口、现在这条是什么时候定下的」。 */
+    if (path === '/memory/timeline' && method === 'GET') {
+      if (!memoryTime) {
+        return sendJson(res, 200, { ok: true, data: { ok: false, why: '记忆时间线没起来（node:sqlite 不可用或不支持当前 Node）' } })
+      }
+      const q = new URL(String(req.url || ''), 'http://127.0.0.1').searchParams
+      return sendJson(res, 200, {
+        ok: true,
+        data: memoryTime.timeline({
+          table: q.get('table') || '',
+          project: q.get('project') || '',
+          subcategory: q.get('subcategory') || '',
+          limit: Math.min(Math.max(Number(q.get('limit')) || 12, 1), 60),
+        }),
+      })
+    }
+    /* 一条记忆的完整血缘：它取代了谁、被谁取代了。
+       注意这里用 query 参数而不是把 id 放进 path —— id 里带 `-`，拆 path 容易拆错。 */
+    if (path === '/memory/history' && method === 'GET') {
+      if (!memoryTime) {
+        return sendJson(res, 200, { ok: true, data: { ok: false, why: '记忆时间线没起来' } })
+      }
+      const q = new URL(String(req.url || ''), 'http://127.0.0.1').searchParams
+      const id = String(q.get('id') || '').trim()
+      if (!id) return sendJson(res, 400, { ok: false, why: '要带 ?id=记忆id' })
+      return sendJson(res, 200, { ok: true, data: memoryTime.history(id) })
     }
 
     if (path === '/workbench/inject' && method === 'POST') {
@@ -5154,6 +5986,9 @@ export function apply(ctx, config) {
 
   const disposeRoute = mountRoute()
   return () => {
+    try {
+      dreamSweep.stop()
+    } catch {}
     try {
       disposeRoute?.()
     } catch {}
